@@ -11,13 +11,7 @@ namespace CanKit.Adapter.Candlelight;
 
 public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurator>
 {
-    private readonly object _gate = new();
-    private readonly Dictionary<byte, CandlelightBus> _channels = new();
-    private readonly IntPtr _handle;
-    private readonly ICandleApi _api;
-    private readonly Thread _reader;
-    private bool _stopping;
-    private Exception? _fault;
+    private CandlelightSession? _session;
 
     internal CandlelightDevice(CandlelightDeviceOptions options) : this(options, CandleApi.Instance) { }
 
@@ -25,11 +19,46 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
     {
         Options = new CandlelightDeviceRtConfigurator();
         Options.Init(options);
+        _session = CandlelightSession.Acquire(options.DeviceIndex, api);
+    }
+
+    public CandlelightDeviceRtConfigurator Options { get; }
+    IDeviceRTOptionsConfigurator ICanDevice.Options => Options;
+    internal CandlelightSession RetainSession()
+    {
+        var session = Volatile.Read(ref _session) ?? throw new ObjectDisposedException(nameof(CandlelightDevice));
+        session.Retain();
+        return session;
+    }
+
+    public void ApplyConfig(ICanOptions options) => throw new NotSupportedException("Candlelight device options cannot be changed after opening.");
+    public void Dispose() => Interlocked.Exchange(ref _session, null)?.Release();
+}
+
+internal sealed class CandlelightSession
+{
+    private static readonly object SessionsGate = new();
+    private static readonly Dictionary<uint, CandlelightSession> Sessions = new();
+    private readonly object _gate = new();
+    private readonly Dictionary<byte, CandlelightBus> _channels = new();
+    private readonly uint _index;
+    private readonly IntPtr _handle;
+    private readonly ICandleApi _api;
+    private readonly Thread _reader;
+    private int _references = 1;
+    private bool _stopping;
+    private Exception? _fault;
+
+    private CandlelightSession(uint index, ICandleApi api)
+    {
+        Options = new CandlelightDeviceRtConfigurator();
+        Options.Init(options);
         var index = options.DeviceIndex;
         if (ReferenceEquals(api, CandleApi.Instance) && !RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             throw new PlatformNotSupportedException("Candle.dll is supported only on Windows.");
         if (index > byte.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(options.DeviceIndex));
+            throw new ArgumentOutOfRangeException(nameof(index));
+        _index = index;
         _api = api;
         IntPtr list = IntPtr.Zero;
         IntPtr device = IntPtr.Zero;
@@ -38,14 +67,12 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
         {
             if (!api.Scan(out list))
                 throw new InvalidOperationException("Candle device scan failed.");
-            if (!api.ListLength(list, out var count))
-                throw new InvalidOperationException("Could not retrieve Candle device list length.");
-            if (options.DevicePath == null && index >= count)
+            if (!api.ListLength(list, out var count) || index >= count)
                 throw new InvalidOperationException($"Candle device index {index} is not available.");
             if (options.DevicePath == null)
             {
-                if (!api.GetDevice(list, (byte)index, out device))
-                    throw new InvalidOperationException($"Could not retrieve Candle device {index}.");
+            if (!api.GetDevice(list, (byte)index, out device))
+                throw new InvalidOperationException($"Could not retrieve Candle device {index}.");
             }
             else
             {
@@ -83,27 +110,45 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
             if (list != IntPtr.Zero) api.FreeList(list);
         }
         _reader = new Thread(ReadLoop) { IsBackground = true, Name = $"Candlelight {index}" };
-        try { _reader.Start(); }
-        catch
+        _reader.Start();
+    }
+
+    internal static CandlelightSession Acquire(uint index, ICandleApi api)
+    {
+        lock (SessionsGate)
         {
-            try { api.Close(_handle); }
-            finally { api.FreeDevice(_handle); }
-            throw;
+            if (Sessions.TryGetValue(index, out var session))
+            {
+                if (!ReferenceEquals(session._api, api)) throw new InvalidOperationException("The device is already open with a different native API.");
+                session._references++;
+                return session;
+            }
+            var created = new CandlelightSession(index, api);
+            Sessions.Add(index, created);
+            return created;
         }
     }
 
-    public CandlelightDeviceRtConfigurator Options { get; }
-    IDeviceRTOptionsConfigurator ICanDevice.Options => Options;
-    public void ApplyConfig(ICanOptions options) => throw new NotSupportedException("Candlelight device options cannot be changed after opening.");
-
-    public void Dispose()
+    internal void Retain()
     {
-        CandlelightBus[] channels;
-        byte[] channelIds;
-        lock (_gate)
+        lock (SessionsGate)
         {
+            if (!Sessions.TryGetValue(_index, out var current) || !ReferenceEquals(current, this))
+                throw new ObjectDisposedException(nameof(CandlelightDevice));
+            _references++;
+        }
+    }
+
+    internal void Release()
+    {
+        lock (SessionsGate)
+        {
+            if (--_references != 0) return;
+            Sessions.Remove(_index);
+            lock (_gate)
+            {
             if (_stopping) return;
-            _stopping = true;
+                _stopping = true;
             channels = new CandlelightBus[_channels.Count];
             channelIds = new byte[_channels.Count];
             var index = 0;
@@ -114,14 +159,15 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 index++;
             }
             _channels.Clear();
-            Monitor.PulseAll(_gate);
-        }
+                Monitor.PulseAll(_gate);
+            }
         foreach (var channel in channels) channel.EnqueueFault(new ObjectDisposedException(nameof(CandlelightDevice)));
-        _reader.Join();
-        foreach (var channel in channelIds)
-        {
-            try { _api.Stop(_handle, channel); }
-            catch { }
+            _reader.Join();
+            lock (_gate)
+            {
+                _api.Close(_handle);
+                _api.FreeDevice(_handle);
+            }
         }
         try { _api.Close(_handle); }
         finally { _api.FreeDevice(_handle); }
@@ -194,13 +240,12 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
         }
     }
 
-    internal void Send(byte channel, CandlelightBus bus, ref CandleNative.Frame frame)
+    internal void Send(byte channel, ref CandleNative.Frame frame)
     {
         lock (_gate)
         {
             ThrowIfUnavailable();
-            if (!_channels.TryGetValue(channel, out var current) || !ReferenceEquals(current, bus))
-                throw new ObjectDisposedException(nameof(CandlelightBus));
+            if (!_channels.ContainsKey(channel)) throw new ObjectDisposedException(nameof(CandlelightBus));
             if (!_api.Send(_handle, channel, ref frame))
                 throw Error(_api, _handle, "send frame");
         }
@@ -219,14 +264,13 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 {
                     while (!_stopping && _channels.Count == 0) Monitor.Wait(_gate);
                     if (_stopping) return;
-                    received = _api.Read(_handle, out frame, 0);
-                    if (received)
+                    if (_api.Read(_handle, out frame, 10))
                         _channels.TryGetValue(frame.Channel, out destination);
                     else if (_api.LastError(_handle) != CandleNative.ReadTimeout)
                         throw Error(_api, _handle, "read frame");
                 }
                 destination?.Enqueue(frame);
-                if (!received) Thread.Sleep(1);
+                Thread.Yield();
             }
         }
         catch (Exception ex)
@@ -244,7 +288,7 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
 
     private void ThrowIfUnavailable()
     {
-        if (_stopping) throw new ObjectDisposedException(nameof(CandlelightDevice));
+        if (_stopping) throw new ObjectDisposedException(nameof(CandlelightSession));
         if (_fault != null) throw new InvalidOperationException("The Candle device reader has stopped.", _fault);
     }
 

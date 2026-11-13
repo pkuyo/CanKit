@@ -19,11 +19,10 @@ namespace CanKit.Adapter.Candlelight;
 
 public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwnership
 {
-    private readonly CandlelightDevice _device;
+    private readonly CandlelightSession _session;
     private readonly byte _channel;
     private readonly ITransceiver _transceiver;
-    private readonly BlockingCollection<CandleNative.Frame> _incoming;
-    private readonly object _incomingGate = new();
+    private readonly BlockingCollection<(CandleNative.Frame Frame, Exception? Error)> _incoming = new();
     private readonly AsyncFramePipe<CanReceiveData> _receive;
     private readonly object _publishGate = new();
     private readonly CanExceptionPolicy _policy;
@@ -49,8 +48,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         Options = new CandlelightBusRtConfigurator();
         Options.Init(options);
         _transceiver = transceiver;
-        _incoming = new BlockingCollection<CandleNative.Frame>(options.AsyncBufferCapacity);
-        _receive = new AsyncFramePipe<CanReceiveData>(options.AsyncBufferCapacity,
+        _receive = new AsyncFramePipe<CanReceiveData>(options.AsyncBufferCapacity > 0 ? options.AsyncBufferCapacity : null,
             static item => item.CanFrame.Dispose());
         _policy = options.ExceptionPolicy ?? CanExceptionPolicy.Default;
         _exceptions = new CanBusExceptionDispatcher("Candlelight CAN bus", _policy,
@@ -59,24 +57,25 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
             () => _incoming.CompleteAdding(),
             ex => _receive.ExceptionOccured(ex));
         ApplyConfig(options);
-        _device = device;
+        _session = device.RetainSession();
         var started = false;
         try
         {
-            _device.Start(_channel, this, options);
+            _session.Start(_channel, this, options);
             started = true;
             _ = Task.Factory.StartNew(ReceiveLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
         catch
         {
-            if (started) _device.Stop(_channel, this);
+            try { if (started) _session.Stop(_channel, this); }
+            finally { _session.Release(); }
             throw;
         }
     }
 
     public CandlelightBusRtConfigurator Options { get; }
     IBusRTOptionsConfigurator ICanBus.Options => Options;
-    public BusNativeHandle NativeHandle => new(_device.Handle);
+    public BusNativeHandle NativeHandle => new(_session.Handle);
     public BusState BusState => BusState.Unknown;
     public event EventHandler<CanReceiveData>? FrameReceived;
     public event EventHandler<CanReceiveDataView>? FrameObserved;
@@ -102,37 +101,28 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
 
     internal void Enqueue(CandleNative.Frame frame)
     {
-        lock (_incomingGate)
-        {
-            try
-            {
-                if (Volatile.Read(ref _disposed) != 0 || _incoming.IsAddingCompleted) return;
-                if (!_incoming.TryAdd(frame))
-                {
-                    _incoming.TryTake(out _);
-                    _incoming.TryAdd(frame);
-                }
-            }
-            catch (InvalidOperationException) { }
-        }
+        try { if (Volatile.Read(ref _disposed) == 0) _incoming.TryAdd((frame, null)); }
+        catch (InvalidOperationException) { }
+    }
     }
 
     internal void EnqueueFault(Exception ex)
     {
-        lock (_incomingGate)
-        {
-            if (Volatile.Read(ref _disposed) != 0 || _incoming.IsAddingCompleted) return;
-            Volatile.Write(ref _incomingFault, ex);
-            _incoming.CompleteAdding();
-        }
+        try { if (Volatile.Read(ref _disposed) == 0) _incoming.TryAdd((default, ex)); }
+        catch (InvalidOperationException) { }
     }
 
     private void ReceiveLoop()
     {
-        foreach (var frame in _incoming.GetConsumingEnumerable())
+        foreach (var item in _incoming.GetConsumingEnumerable())
         {
             if (Volatile.Read(ref _disposed) != 0) break;
-            try { Deliver(frame); }
+            if (item.Error != null)
+            {
+                _exceptions.Report(item.Error, CanExceptionSource.BackgroundLoop, CanExceptionSeverity.Fault);
+                break;
+            }
+            try { Deliver(item.Frame); }
             catch (Exception ex) { _exceptions.Report(ex, CanExceptionSource.BackgroundLoop); }
         }
         var fault = Volatile.Read(ref _incomingFault);
@@ -154,7 +144,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
                     RawErrorCode = native.CanId & 0x1FFFFFFFu,
                     SystemTimestamp = DateTime.UtcNow,
                     DeviceTimeSpan = TimeSpan.FromTicks((long)native.TimestampMicroseconds * 10),
-                    Direction = InferFrameDirection(native.CanId & 0x1FFFFFFFu, frame.Data.Span),
+                    Direction = FrameDirection.Rx,
                     Frame = frame
                 };
                 InvokeSubscriber(() => ErrorFrameReceived?.Invoke(this, info));
@@ -163,7 +153,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
             return;
         }
         if (!Volatile.Read(ref _filter)(frame)) { frame.Dispose(); return; }
-        frame = CopyFrame(frame, Options.BufferAllocator);
+        frame = frame.Copy(Options.BufferAllocator);
         var data = new CanReceiveData(frame)
         {
             ReceiveTimestamp = TimeSpan.FromTicks((long)native.TimestampMicroseconds * 10),
@@ -231,7 +221,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         if (Options.WorkMode == ChannelWorkMode.ListenOnly)
             throw new InvalidOperationException("Cannot transmit in listen-only mode.");
         var native = CandleFrameConverter.ToNative(frame, _channel);
-        _device.Send(_channel, this, ref native);
+        _session.Send(_channel, ref native);
     }
 
     public int Transmit(IEnumerable<CanFrame> frames, int timeOut = 0) { ThrowIfDisposed(); return _transceiver.Transmit(this, frames); }
@@ -265,28 +255,23 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         lock (_publishGate)
         {
             while (_incoming.TryTake(out _)) { }
-            ClearReceiveBuffer();
+            _receive.Clear(static item => item.CanFrame.Dispose());
         }
     }
-
-    private void ClearReceiveBuffer()
-    {
-        var frames = _receive.ReceiveBatchAsync(0, 0, CancellationToken.None).GetAwaiter().GetResult();
-        foreach (var frame in frames) frame.CanFrame.Dispose();
-    }
-    public float BusUsage() => throw new CanFeatureNotSupportedException(CanFeature.BusUsage, Options.Features);
-    public CanErrorCounters ErrorCounters() => throw new CanFeatureNotSupportedException(CanFeature.ErrorCounters, Options.Features);
+    public float BusUsage() => throw new NotSupportedException();
+    public CanErrorCounters ErrorCounters() => throw new NotSupportedException();
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _incoming.CompleteAdding();
-        try { _device.Stop(_channel, this); }
+        try { _session.Stop(_channel, this); }
         finally
         {
-            lock (_publishGate) ClearReceiveBuffer();
+            lock (_publishGate) _receive.Clear(static item => item.CanFrame.Dispose());
             _receive.ExceptionOccured(new ObjectDisposedException(nameof(CandlelightBus)));
-            Interlocked.Exchange(ref _owner, null)?.Dispose();
+            try { _session.Release(); }
+            finally { Interlocked.Exchange(ref _owner, null)?.Dispose(); }
         }
     }
 

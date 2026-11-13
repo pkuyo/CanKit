@@ -118,13 +118,12 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     {
         var api = new FakeCandleApi();
         var provider = new CandlelightProvider();
-        var path = Guid.NewGuid().ToString("N");
-        var (device, seedLease) = CandlelightDeviceMultiplexer.Acquire(path, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
-        using var seed = seedLease;
-        using var first = (CandlelightBus)CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/0"), null, _ => path);
-        using var second = (CandlelightBus)CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/1"), null, _ => path);
+        using var firstDevice = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var secondDevice = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var first = NewBus(firstDevice, provider, 0);
+        using var second = NewBus(secondDevice, provider, 1);
         api.OpenCount.Should().Be(1);
-        Action duplicate = () => CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/0"), null, _ => path);
+        Action duplicate = () => NewBus(firstDevice, provider, 0);
         duplicate.Should().Throw<InvalidOperationException>();
 
         api.Push(Frame(1, 0x321, 123));
@@ -140,7 +139,8 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         sent.CanId.Should().Be(0x456);
         sent.Channel.Should().Be(0);
 
-        seed.Dispose();
+        firstDevice.Dispose();
+        secondDevice.Dispose();
         first.Dispose();
         api.CloseCount.Should().Be(0);
         api.Push(Frame(1, 0x322));
@@ -503,19 +503,13 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool GetDevice(IntPtr list, byte index, out IntPtr device) { device = (IntPtr)2; return true; }
         public string? GetPath(IntPtr device) => "fake-device-path";
         public bool Open(IntPtr device) { OpenCount++; if (FailOpen) _error = 17; return !FailOpen; }
-        public bool Close(IntPtr device) { StopCountAtClose = StopCount; CloseCount++; return true; }
+        public bool Close(IntPtr device) { CloseCount++; return true; }
         public bool FreeDevice(IntPtr device) { FreeDeviceCount++; return true; }
         public bool ChannelCount(IntPtr device, out byte count) { count = 2; return true; }
         public bool GetCapabilities(IntPtr device, byte channel, out CandleNative.Capabilities capabilities) { capabilities = DefaultCapabilities; return true; }
         public bool SetTiming(IntPtr device, byte channel, ref CandleNative.BitTiming timing) => true;
         public bool Start(IntPtr device, byte channel, CandleNative.Mode mode) { if (FailStart) _error = 17; return !FailStart; }
-        public bool Stop(IntPtr device, byte channel)
-        {
-            StopCount++;
-            StoppedChannels.Enqueue(channel);
-            if (FailStopChannel == channel) _error = 17;
-            return FailStopChannel != channel;
-        }
+        public bool Stop(IntPtr device, byte channel) { StopCount++; return true; }
         public bool Send(IntPtr device, byte channel, ref CandleNative.Frame frame) { Sent.Enqueue(frame); return true; }
         public bool Read(IntPtr device, out CandleNative.Frame frame, uint timeoutMilliseconds)
         {
