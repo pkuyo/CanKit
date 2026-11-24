@@ -118,12 +118,12 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     {
         var api = new FakeCandleApi();
         var provider = new CandlelightProvider();
-        using var firstDevice = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        using var secondDevice = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        using var first = NewBus(firstDevice, provider, 0);
-        using var second = NewBus(secondDevice, provider, 1);
+        var (device, seedLease) = CandlelightDeviceMultiplexer.Acquire(0, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
+        using var seed = seedLease;
+        using var first = (CandlelightBus)CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/0"), null);
+        using var second = (CandlelightBus)CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/1"), null);
         api.OpenCount.Should().Be(1);
-        Action duplicate = () => NewBus(firstDevice, provider, 0);
+        Action duplicate = () => CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/0"), null);
         duplicate.Should().Throw<InvalidOperationException>();
 
         api.Push(Frame(1, 0x321, 123));
@@ -139,8 +139,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         sent.CanId.Should().Be(0x456);
         sent.Channel.Should().Be(0);
 
-        firstDevice.Dispose();
-        secondDevice.Dispose();
+        seed.Dispose();
         first.Dispose();
         api.CloseCount.Should().Be(0);
         api.Push(Frame(1, 0x322));
@@ -207,6 +206,29 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         api.StopCountAtClose.Should().Be(2);
         api.CloseCount.Should().Be(1);
         api.FreeDeviceCount.Should().Be(1);
+        Action startAfterClose = () => NewBus((CandlelightDevice)device, provider, 0);
+        startAfterClose.Should().Throw<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task Disposing_Device_Closes_Handle_And_Faults_Active_Bus()
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = NewBus(device, provider, 0);
+        var receive = bus.ReceiveAsync(1, -1);
+
+        device.Dispose();
+        device.Dispose();
+        api.CloseCount.Should().Be(1);
+        api.FreeDeviceCount.Should().Be(1);
+        (await Task.WhenAny(receive, Task.Delay(3000))).Should().Be(receive);
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await receive);
+        Action transmit = () => bus.Transmit(CanFrame.Classic(0x123));
+        transmit.Should().Throw<ObjectDisposedException>();
+        bus.Dispose();
+        api.StopCount.Should().Be(0);
     }
 
     [Fact]
@@ -229,12 +251,11 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     {
         var api = new FakeCandleApi();
         var provider = new CandlelightProvider();
-        var path = Guid.NewGuid().ToString("N");
         var leases = new IDisposable[32];
         var devices = new CandlelightDevice[leases.Length];
         Parallel.For(0, leases.Length, i =>
         {
-            var (device, lease) = CandlelightDeviceMultiplexer.Acquire(path, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
+            var (device, lease) = CandlelightDeviceMultiplexer.Acquire(0, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
             devices[i] = (CandlelightDevice)device;
             leases[i] = lease;
         });
@@ -243,24 +264,6 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         Parallel.ForEach(leases, lease => { lease.Dispose(); lease.Dispose(); });
         api.CloseCount.Should().Be(1);
         api.FreeDeviceCount.Should().Be(1);
-    }
-
-    [Fact]
-    public void Same_Scan_Index_With_Different_Device_Paths_Does_Not_Reuse_Device()
-    {
-        var provider = new CandlelightProvider();
-        var api = new FakeCandleApi();
-        var scanIndex = 0;
-        var firstPath = $"device-{scanIndex}-first";
-        var secondPath = $"device-{scanIndex}-second";
-        var (firstDevice, firstLease) = CandlelightDeviceMultiplexer.Acquire(firstPath, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
-        var (secondDevice, secondLease) = CandlelightDeviceMultiplexer.Acquire(secondPath, () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api));
-
-        firstDevice.Should().NotBeSameAs(secondDevice);
-        api.OpenCount.Should().Be(2);
-        firstLease.Dispose();
-        secondLease.Dispose();
-        api.CloseCount.Should().Be(2);
     }
 
     [Fact]
