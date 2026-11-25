@@ -38,12 +38,14 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
         {
             if (!api.Scan(out list))
                 throw new InvalidOperationException("Candle device scan failed.");
-            if (!api.ListLength(list, out var count) || index >= count)
+            if (!api.ListLength(list, out var count))
+                throw new InvalidOperationException("Could not retrieve Candle device list length.");
+            if (options.DevicePath == null && index >= count)
                 throw new InvalidOperationException($"Candle device index {index} is not available.");
             if (options.DevicePath == null)
             {
-            if (!api.GetDevice(list, (byte)index, out device))
-                throw new InvalidOperationException($"Could not retrieve Candle device {index}.");
+                if (!api.GetDevice(list, (byte)index, out device))
+                    throw new InvalidOperationException($"Could not retrieve Candle device {index}.");
             }
             else
             {

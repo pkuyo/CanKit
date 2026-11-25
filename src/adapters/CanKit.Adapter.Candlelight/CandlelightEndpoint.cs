@@ -45,8 +45,13 @@ internal static class CandlelightEndpoint
     internal static ICanBus Open(CanEndpoint endpoint, Action<IBusInitOptionsConfigurator>? configure, Func<uint, string> resolveDevicePath)
     {
         var (provider, deviceOptions, _, busOptions, busConfigurator) = Prepare(endpoint, configure);
+        var options = (CandlelightDeviceOptions)deviceOptions;
+        var path = resolveDevicePath(options.DeviceIndex);
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidOperationException($"Candle device index {options.DeviceIndex} has no stable device path.");
+        options.DevicePath = path;
         var (device, lease) = CandlelightDeviceMultiplexer.Acquire(
-            ((CandlelightDeviceOptions)deviceOptions).DeviceIndex,
+            path,
             () => provider.Factory.CreateDevice(deviceOptions));
         try
         {
