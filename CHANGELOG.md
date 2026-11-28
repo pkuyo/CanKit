@@ -9,6 +9,7 @@
 
 ### Fixed
 
+* Kvaser applies `TimerScaleMicroseconds` with a direct `canIoCtl(canIOCTL_SET_TIMER_SCALE)` call instead of reflection, so the setting survives trimming and NativeAOT. A failing call is logged as a warning instead of being silently skipped.
 * ControlCAN periodic `Stop` and `Dispose` retain retry state and their reserved index after a failed hardware disable, log the failure, and release the index only once after successful disposal.
 * ControlCAN explicitly disables tracked hardware auto-send entries before resetting and releasing a channel, including entries whose earlier stop failed.
 * ControlCAN reports an opening failure when a terminal receive fault precedes device-lease attachment, retaining the lease until pending cleanup finishes.

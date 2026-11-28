@@ -211,38 +211,12 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
             }
         }
 
-        // Apply timer_scale if supported by canlib
-        try
+        // CANlib sets the timer scale through canIoCtl(canIOCTL_SET_TIMER_SCALE).
+        int timerScale = kc.TimerScaleMicroseconds;
+        var timerScaleStatus = Canlib.canIoCtl(_handle, Canlib.canIOCTL_SET_TIMER_SCALE, ref timerScale, (uint)Marshal.SizeOf<int>());
+        if (timerScaleStatus != Canlib.canStatus.canOK)
         {
-            // Prefer kvSetTimerScale(handle, scale)
-            var mi = typeof(Canlib).GetMethod("kvSetTimerScale", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-            if (mi != null)
-            {
-                var stObj = mi.Invoke(null, [_handle, kc.TimerScaleMicroseconds]);
-                if (stObj is Canlib.canStatus st1 && st1 != Canlib.canStatus.canOK)
-                {
-                    CanKitLogger.LogWarning($"Kvaser: kvSetTimerScale failed: {st1}");
-                }
-            }
-            else
-            {
-                // Fallback: canIoCtl with canIOCTL_SET_TIMER_SCALE
-                var fi = typeof(Canlib).GetField("canIOCTL_SET_TIMER_SCALE", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-                if (fi != null)
-                {
-                    var code = (uint)(fi.GetValue(null) ?? 0);
-                    int val = kc.TimerScaleMicroseconds;
-                    var st2 = Canlib.canIoCtl(_handle, code, ref val, (uint)Marshal.SizeOf<int>());
-                    if (st2 != Canlib.canStatus.canOK)
-                    {
-                        CanKitLogger.LogWarning($"Kvaser: canIoCtl(SET_TIMER_SCALE) failed: {st2}");
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            CanKitLogger.LogDebug($"Kvaser: timer_scale not supported or failed to apply: {ex.Message}");
+            CanKitLogger.LogWarning($"Kvaser: canIoCtl(SET_TIMER_SCALE) failed: {timerScaleStatus}");
         }
     }
 

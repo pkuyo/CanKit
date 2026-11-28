@@ -764,14 +764,6 @@ public static class Canlib
         ean = $"{digits.Substring(0, 2)}-{digits.Substring(2, 5)}-{digits.Substring(7, 5)}-{digits.Substring(12, 1)}";
         return st;
     }
-
-    // Optional: kvSetTimerScale for reflection-based probing
-    public static canStatus kvSetTimerScale(int hnd, int scale)
-    {
-        if (!TryGetHandle(hnd, out var h)) return canStatus.canERR_INVHANDLE;
-        h.TimerScaleUs = scale;
-        return canStatus.canOK;
-    }
 }
 
 #endif
