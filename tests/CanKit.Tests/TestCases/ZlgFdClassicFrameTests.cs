@@ -47,7 +47,7 @@ public class ZlgFdClassicFrameTests
     [InlineData(true)]
     public void Mixed_Batch_Sends_Every_Frame_In_Order(bool asEnumerable)
     {
-        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var rx = OpenRxForDirectReceive();
         using var tx = CanBus.Open(Ch1, ConfigureFd);
 
         // Runs of both kinds, including one longer than a native batch.
@@ -113,7 +113,7 @@ public class ZlgFdClassicFrameTests
     [InlineData(true)]
     public void Receive_Of_More_Than_One_Native_Batch_Stays_Inside_The_Buffer(bool fd)
     {
-        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var rx = OpenRxForDirectReceive();
         using var tx = CanBus.Open(Ch1, ConfigureFd);
 
         var total = ZLGCAN.BATCH_COUNT * 2 + 5;
@@ -131,7 +131,7 @@ public class ZlgFdClassicFrameTests
     [Fact]
     public void Receive_Yields_At_Most_Count_And_Keeps_The_Rest_For_The_Next_Call()
     {
-        using var rx = CanBus.Open(Ch0, ConfigureFdWithoutPolling);
+        using var rx = OpenRxForDirectReceive();
         using var tx = CanBus.Open(Ch1, ConfigureFd);
         var bus = (ICanBus<IBusRTOptionsConfigurator>)rx;
         var transceiver = new ZlgCanFdTransceiver();
@@ -153,7 +153,7 @@ public class ZlgFdClassicFrameTests
     [Fact]
     public void Receive_Keeps_Bus_Order_Across_Native_Batches()
     {
-        using var rx = CanBus.Open(Ch0, ConfigureFdWithoutPolling);
+        using var rx = OpenRxForDirectReceive();
         using var tx = CanBus.Open(Ch1, ConfigureFd);
         var bus = (ICanBus<IBusRTOptionsConfigurator>)rx;
         var transceiver = new ZlgCanFdTransceiver();
@@ -220,11 +220,21 @@ public class ZlgFdClassicFrameTests
     private static void ConfigureFd(IBusInitOptionsConfigurator cfg)
         => cfg.SetProtocolMode(CanProtocolMode.CanFd).Fd(500_000, 2_000_000);
 
-    // Keeps the bus poll loop asleep so the test reads the driver queues on its own.
-    private static void ConfigureFdWithoutPolling(IBusInitOptionsConfigurator cfg)
+    /// <summary>
+    /// Opens the receiving bus for tests that read the driver queues through their own
+    /// transceiver. The bus poll loop would consume the same queues, so it is put to sleep:
+    /// after its first empty check it waits for the (long) polling interval.
+    /// </summary>
+    private static ICanBus OpenRxForDirectReceive()
     {
-        ConfigureFd(cfg);
-        ((ZlgBusInitConfigurator)cfg).PollingInterval(60_000);
+        var rx = CanBus.Open(Ch0, cfg =>
+        {
+            ConfigureFd(cfg);
+            ((ZlgBusInitConfigurator)cfg).PollingInterval(60_000);
+        });
+        // Let the poll loop finish its first check of the still empty queues.
+        Thread.Sleep(100);
+        return rx;
     }
 
     public enum TransceiverKind
