@@ -1,0 +1,179 @@
+#if FAKE
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using CanKit.Abstractions.API.Can;
+using CanKit.Abstractions.API.Can.Definitions;
+using CanKit.Abstractions.API.Common;
+using CanKit.Abstractions.API.Common.Definitions;
+using CanKit.Adapter.ZLG.Native;
+using CanKit.Adapter.ZLG.Transceivers;
+using CanKit.Core;
+using FluentAssertions;
+using Xunit;
+
+namespace CanKit.Tests.TestCases;
+
+/// <summary>
+/// A ZLG channel opened in CAN FD mode still has to send and receive classic frames
+/// (issue #100). zlgcan uses ZCAN_Transmit / ZCAN_Receive for them, next to the FD calls.
+/// </summary>
+public class ZlgFdClassicFrameTests
+{
+    private const string Ch0 = "zlg://ZCAN_USBCANFD_200U?index=0#ch0";
+    private const string Ch1 = "zlg://ZCAN_USBCANFD_200U?index=0#ch1";
+
+    [Fact]
+    public void Single_Classic_Frame_Is_Sent_And_Received_On_Fd_Channels()
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+
+        tx.Transmit(CanFrame.Classic(0x123, new byte[] { 1, 2, 3 })).Should().Be(1);
+
+        var got = rx.Receive(1, 1000).ToList();
+        got.Should().HaveCount(1);
+        got[0].CanFrame.FrameKind.Should().Be(CanFrameType.Can20);
+        got[0].CanFrame.ID.Should().Be(0x123);
+        got[0].CanFrame.Data.ToArray().Should().Equal(1, 2, 3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Mixed_Batch_Sends_Every_Frame_In_Order(bool asEnumerable)
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+
+        // Runs of both kinds, including one longer than a native batch.
+        var frames = new List<CanFrame>();
+        var id = 0x100;
+        void Add(bool fd, int n)
+        {
+            for (var i = 0; i < n; i++, id++)
+                frames.Add(fd
+                    ? CanFrame.Fd(id, new byte[] { (byte)id, 0x55 })
+                    : CanFrame.Classic(id, new byte[] { (byte)id }));
+        }
+        Add(fd: false, 1);
+        Add(fd: true, 2);
+        Add(fd: false, ZLGCAN.BATCH_COUNT + 3);
+        Add(fd: true, ZLGCAN.BATCH_COUNT + 1);
+        Add(fd: false, 1);
+
+        var sent = asEnumerable
+            ? tx.Transmit((IEnumerable<CanFrame>)frames)
+            : tx.Transmit(frames.ToArray());
+        sent.Should().Be(frames.Count);
+
+        // Read through the transceiver so the order is the driver's, not the poll loop's.
+        var got = new ZlgCanFdTransceiver()
+            .Receive((ICanBus<IBusRTOptionsConfigurator>)rx, frames.Count, 1000)
+            .ToList();
+        got.Select(g => g.CanFrame.ID).Should().BeEquivalentTo(frames.Select(f => f.ID));
+        got.Select(g => (g.CanFrame.ID, g.CanFrame.FrameKind))
+            .Should().BeEquivalentTo(frames.Select(f => (f.ID, f.FrameKind)));
+        // Within one kind the driver queue keeps the transmit order.
+        foreach (var kind in new[] { CanFrameType.Can20, CanFrameType.CanFd })
+        {
+            got.Where(g => g.CanFrame.FrameKind == kind).Select(g => g.CanFrame.ID)
+                .Should().Equal(frames.Where(f => f.FrameKind == kind).Select(f => f.ID));
+        }
+    }
+
+    [Fact]
+    public void Bus_Receive_Delivers_Classic_And_Fd_Frames_On_Fd_Channel()
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+
+        tx.Transmit(new[]
+        {
+            CanFrame.Classic(0x201, new byte[] { 1 }),
+            CanFrame.Fd(0x202, new byte[12]),
+            CanFrame.Classic(0x203, new byte[] { 3 }),
+        }).Should().Be(3);
+
+        var got = rx.Receive(3, 1000).ToList();
+        got.Select(g => (g.CanFrame.ID, g.CanFrame.FrameKind)).Should().BeEquivalentTo(new[]
+        {
+            (0x201, CanFrameType.Can20),
+            (0x202, CanFrameType.CanFd),
+            (0x203, CanFrameType.Can20),
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Receive_Of_More_Than_One_Native_Batch_Stays_Inside_The_Buffer(bool fd)
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFd);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+
+        var total = ZLGCAN.BATCH_COUNT * 2 + 5;
+        var frames = Enumerable.Range(0, total)
+            .Select(i => fd ? CanFrame.Fd(0x300 + i, new byte[] { 1 }) : CanFrame.Classic(0x300 + i, new byte[] { 1 }))
+            .ToArray();
+        tx.Transmit(frames).Should().Be(total);
+
+        var got = new ZlgCanFdTransceiver()
+            .Receive((ICanBus<IBusRTOptionsConfigurator>)rx, total, 1000)
+            .ToList();
+        got.Select(g => g.CanFrame.ID).Should().Equal(frames.Select(f => f.ID));
+    }
+
+    [Theory]
+    [InlineData(TransceiverKind.Classic)]
+    [InlineData(TransceiverKind.Fd)]
+    [InlineData(TransceiverKind.Merge)]
+    public async Task Receive_Timeout_Is_A_Total_Budget(TransceiverKind kind)
+    {
+        var endpoint = kind == TransceiverKind.Merge ? "zlg://ZCAN_PCIE_CANFD_200U?index=0#ch0" : Ch0;
+        using var rx = CanBus.Open(endpoint,
+            kind == TransceiverKind.Fd ? ConfigureFd : cfg => cfg.SetProtocolMode(CanProtocolMode.Can20).Baud(500_000));
+        ITransceiver transceiver = kind switch
+        {
+            TransceiverKind.Classic => new ZlgCanClassicTransceiver(),
+            TransceiverKind.Fd => new ZlgCanFdTransceiver(),
+            _ => new ZlgCanMergeTransceiver(),
+        };
+
+        var watch = Stopwatch.StartNew();
+        var receive = Task.Run(() =>
+            transceiver.Receive((ICanBus<IBusRTOptionsConfigurator>)rx, 5, 200).ToList());
+        var finished = await Task.WhenAny(receive,
+            Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+        finished.Should().BeSameAs(receive, "an elapsed timeout must end the call");
+        (await receive).Should().BeEmpty();
+        watch.ElapsedMilliseconds.Should().BeGreaterThanOrEqualTo(150);
+    }
+
+    [Fact]
+    public void Periodic_Classic_Frame_Is_Accepted_On_Fd_Channel()
+    {
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+
+        var start = () =>
+        {
+            using var periodic = tx.TransmitPeriodic(
+                CanFrame.Classic(0x321, new byte[] { 1 }),
+                new PeriodicTxOptions(TimeSpan.FromMilliseconds(10)));
+        };
+        start.Should().NotThrow();
+    }
+
+    private static void ConfigureFd(IBusInitOptionsConfigurator cfg)
+        => cfg.SetProtocolMode(CanProtocolMode.CanFd).Fd(500_000, 2_000_000);
+
+    public enum TransceiverKind
+    {
+        Classic,
+        Fd,
+        Merge
+    }
+}
+#endif

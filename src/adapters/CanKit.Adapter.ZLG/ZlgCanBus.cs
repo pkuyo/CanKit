@@ -597,7 +597,11 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
 
-            return (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            var count = (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            // A CAN FD channel keeps received classic frames in the separate CAN queue (type 0).
+            if (_transceiver is ZlgCanFdTransceiver)
+                count += (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, 0);
+            return count;
         }
 
         private void ThrowIfDisposed()
