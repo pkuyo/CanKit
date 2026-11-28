@@ -3,12 +3,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Adapter.ZLG.Native;
+using CanKit.Adapter.ZLG.Options;
 using CanKit.Adapter.ZLG.Transceivers;
 using CanKit.Core;
 using FluentAssertions;
@@ -126,6 +128,55 @@ public class ZlgFdClassicFrameTests
         got.Select(g => g.CanFrame.ID).Should().Equal(frames.Select(f => f.ID));
     }
 
+    [Fact]
+    public void Receive_Yields_At_Most_Count_And_Keeps_The_Rest_For_The_Next_Call()
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFdWithoutPolling);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+        var bus = (ICanBus<IBusRTOptionsConfigurator>)rx;
+        var transceiver = new ZlgCanFdTransceiver();
+
+        tx.Transmit(new[]
+        {
+            CanFrame.Classic(0x401, new byte[] { 1 }),
+            CanFrame.Fd(0x402, new byte[] { 2 }),
+            CanFrame.Classic(0x403, new byte[] { 3 }),
+        }).Should().Be(3);
+
+        // Both queues hold frames, yet a single frame is asked for.
+        transceiver.Receive(bus, 1, 1000).ToList().Should().HaveCount(1);
+        // A consumer that stops early must not lose frames already read from the driver.
+        transceiver.Receive(bus, 1, 1000).Take(1).ToList().Should().HaveCount(1);
+        transceiver.Receive(bus, 5, 200).ToList().Should().HaveCount(1);
+    }
+
+    [Fact]
+    public void Receive_Keeps_Bus_Order_Across_Native_Batches()
+    {
+        using var rx = CanBus.Open(Ch0, ConfigureFdWithoutPolling);
+        using var tx = CanBus.Open(Ch1, ConfigureFd);
+        var bus = (ICanBus<IBusRTOptionsConfigurator>)rx;
+        var transceiver = new ZlgCanFdTransceiver();
+
+        // More older classic frames than one request takes, followed by newer FD frames.
+        const int n = ZLGCAN.BATCH_COUNT + 36;
+        var classic = Enumerable.Range(0, n).Select(i => CanFrame.Classic(0x100 + i, new byte[] { 1 })).ToArray();
+        var fd = Enumerable.Range(0, n).Select(i => CanFrame.Fd(0x500 + i, new byte[] { 2 })).ToArray();
+        tx.Transmit(classic).Should().Be(n);
+        Thread.Sleep(5);
+        tx.Transmit(fd).Should().Be(n);
+
+        var got = new List<CanReceiveData>();
+        while (got.Count < 2 * n)
+        {
+            var batch = transceiver.Receive(bus, 64, 200).ToList();
+            batch.Should().NotBeEmpty();
+            got.AddRange(batch);
+        }
+
+        got.Select(g => g.CanFrame.ID).Should().Equal(classic.Concat(fd).Select(f => f.ID));
+    }
+
     [Theory]
     [InlineData(TransceiverKind.Classic)]
     [InlineData(TransceiverKind.Fd)]
@@ -168,6 +219,13 @@ public class ZlgFdClassicFrameTests
 
     private static void ConfigureFd(IBusInitOptionsConfigurator cfg)
         => cfg.SetProtocolMode(CanProtocolMode.CanFd).Fd(500_000, 2_000_000);
+
+    // Keeps the bus poll loop asleep so the test reads the driver queues on its own.
+    private static void ConfigureFdWithoutPolling(IBusInitOptionsConfigurator cfg)
+    {
+        ConfigureFd(cfg);
+        ((ZlgBusInitConfigurator)cfg).PollingInterval(60_000);
+    }
 
     public enum TransceiverKind
     {

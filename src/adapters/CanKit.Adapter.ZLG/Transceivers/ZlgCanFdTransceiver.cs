@@ -1,7 +1,7 @@
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common;
@@ -83,84 +83,137 @@ namespace CanKit.Adapter.ZLG.Transceivers
             }
         }
 
+        /// <summary>
+        /// Frames taken off the driver queues but not yet delivered. A transceiver belongs to one
+        /// bus, whose poll loop is the only caller of <see cref="Receive"/>.
+        /// </summary>
+        private readonly ZLGCAN.ZCAN_ReceiveFD_Data[] _fdBuf = new ZLGCAN.ZCAN_ReceiveFD_Data[ZLGCAN.BATCH_COUNT];
+        private readonly ZLGCAN.ZCAN_Receive_Data[] _classicBuf = new ZLGCAN.ZCAN_Receive_Data[ZLGCAN.BATCH_COUNT];
+        private int _fdHead, _fdCount, _classicHead, _classicCount;
+
+        // Leading staged frames of one kind that may go out without looking at the other queue:
+        // that queue was found empty after they had been read, so anything it receives later is newer.
+        private int _fdClear, _classicClear;
+
+        private int _clearRequested;
+
+        /// <summary>Number of frames already taken off the driver queues and waiting for delivery.</summary>
+        internal int StagedCount => Volatile.Read(ref _clearRequested) != 0
+            ? 0
+            : Volatile.Read(ref _fdCount) + Volatile.Read(ref _classicCount);
+
+        /// <summary>
+        /// Drops the staged frames once the driver buffers were cleared. Safe to call from any
+        /// thread: the frames are discarded by the next <see cref="Receive"/> step.
+        /// </summary>
+        internal void ClearStaged() => Volatile.Write(ref _clearRequested, 1);
+
         public IEnumerable<CanReceiveData> Receive(ICanBus<IBusRTOptionsConfigurator> bus, int count = 1, int timeOut = 0)
         {
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            return ReceiveCore(bus, count, timeOut);
+        }
+
+        private IEnumerable<CanReceiveData> ReceiveCore(ICanBus<IBusRTOptionsConfigurator> bus, int count, int timeOut)
+        {
             var handle = ((ZlgCanBus)bus).Handle;
-            var fdPool = ArrayPool<ZLGCAN.ZCAN_ReceiveFD_Data>.Shared;
-            var classicPool = ArrayPool<ZLGCAN.ZCAN_Receive_Data>.Shared;
-            var fdBuf = fdPool.Rent(ZLGCAN.BATCH_COUNT);
-            var classicBuf = classicPool.Rent(ZLGCAN.BATCH_COUNT);
             var stopWatch = Stopwatch.StartNew();
             // The two queues can only be waited on one at a time; alternate so that neither
             // kind of frame has to sit out a whole slice of the other.
             var waitOnFd = true;
-            try
+
+            while (count > 0)
             {
-                while (count > 0)
+                if (Interlocked.Exchange(ref _clearRequested, 0) != 0)
                 {
-                    var want = (uint)Math.Min(count, ZLGCAN.BATCH_COUNT);
-                    var recFd = (int)ZLGCAN.ZCAN_ReceiveFD(handle, fdBuf, want, 0);
-                    var recClassic = (int)ZLGCAN.ZCAN_Receive(handle, classicBuf, want, 0);
+                    _fdHead = _fdCount = _fdClear = 0;
+                    _classicHead = _classicCount = _classicClear = 0;
+                }
 
-                    if (recFd == 0 && recClassic == 0)
+                if (_fdCount == 0 && _classicCount == 0)
+                {
+                    FillFd(handle, 0);
+                    FillClassic(handle, 0);
+                }
+
+                if (_fdCount == 0 && _classicCount == 0)
+                {
+                    int wait;
+                    if (timeOut < 0)
                     {
-                        int wait;
-                        if (timeOut < 0)
-                        {
-                            wait = ReceiveSliceMs;
-                        }
-                        else
-                        {
-                            var remaining = timeOut - stopWatch.ElapsedMilliseconds;
-                            if (remaining <= 0)
-                                yield break;
-                            wait = (int)Math.Min(remaining, ReceiveSliceMs);
-                        }
-
-                        if (waitOnFd)
-                            recFd = (int)ZLGCAN.ZCAN_ReceiveFD(handle, fdBuf, want, wait);
-                        else
-                            recClassic = (int)ZLGCAN.ZCAN_Receive(handle, classicBuf, want, wait);
-                        waitOnFd = !waitOnFd;
-
-                        if (recFd == 0 && recClassic == 0)
-                            continue;
+                        wait = ReceiveSliceMs;
+                    }
+                    else
+                    {
+                        var remaining = timeOut - stopWatch.ElapsedMilliseconds;
+                        if (remaining <= 0)
+                            yield break;
+                        wait = (int)Math.Min(remaining, ReceiveSliceMs);
                     }
 
-                    // Hand the two batches out in bus order (driver timestamps, microseconds).
-                    // Frames beyond the requested count were already taken off the driver
-                    // queues, so they are delivered as well rather than dropped.
-                    int iFd = 0, iClassic = 0;
-                    while (iFd < recFd || iClassic < recClassic)
+                    if (waitOnFd)
+                        FillFd(handle, wait);
+                    else
+                        FillClassic(handle, wait);
+                    waitOnFd = !waitOnFd;
+                    continue;
+                }
+
+                // Hand the frames out in bus order (driver timestamps, microseconds). A frame may
+                // only go out once the other queue's next frame is known, or that queue is known
+                // to hold nothing older; an exhausted batch is therefore refilled first.
+                if (_classicCount == 0 && _fdClear == 0)
+                    FillClassic(handle, 0);
+                else if (_fdCount == 0 && _classicClear == 0)
+                    FillFd(handle, 0);
+
+                var takeFd = _classicCount == 0 ||
+                             (_fdCount > 0 && _fdBuf[_fdHead].timestamp <= _classicBuf[_classicHead].timestamp);
+                if (takeFd)
+                {
+                    var item = _fdBuf[_fdHead];
+                    _fdHead++;
+                    _fdCount--;
+                    if (_fdClear > 0) _fdClear--;
+                    count--;
+                    yield return new CanReceiveData(item.frame.FromReceiveData(bus.Options.BufferAllocator))
                     {
-                        var takeFd = iClassic >= recClassic ||
-                                     (iFd < recFd && fdBuf[iFd].timestamp <= classicBuf[iClassic].timestamp);
-                        if (takeFd)
-                        {
-                            yield return new CanReceiveData(fdBuf[iFd].frame.FromReceiveData(bus.Options.BufferAllocator))
-                            {
-                                ReceiveTimestamp = TimeSpan.FromTicks((long)fdBuf[iFd].timestamp * 10)
-                            };
-                            iFd++;
-                        }
-                        else
-                        {
-                            yield return new CanReceiveData(classicBuf[iClassic].frame.FromReceiveData(bus.Options.BufferAllocator))
-                            {
-                                ReceiveTimestamp = TimeSpan.FromTicks((long)classicBuf[iClassic].timestamp * 10)
-                            };
-                            iClassic++;
-                        }
-                    }
-                    count -= recFd + recClassic;
+                        ReceiveTimestamp = TimeSpan.FromTicks((long)item.timestamp * 10)
+                    };
+                }
+                else
+                {
+                    var item = _classicBuf[_classicHead];
+                    _classicHead++;
+                    _classicCount--;
+                    if (_classicClear > 0) _classicClear--;
+                    count--;
+                    yield return new CanReceiveData(item.frame.FromReceiveData(bus.Options.BufferAllocator))
+                    {
+                        ReceiveTimestamp = TimeSpan.FromTicks((long)item.timestamp * 10)
+                    };
                 }
             }
-            finally
-            {
-                fdPool.Return(fdBuf);
-                classicPool.Return(classicBuf);
-            }
+        }
+
+        // Reads the FD queue into the (exhausted) FD batch; an empty read clears the staged
+        // classic frames for delivery.
+        private void FillFd(ZlgChannelHandle handle, int wait)
+        {
+            _fdHead = 0;
+            _fdCount = (int)ZLGCAN.ZCAN_ReceiveFD(handle, _fdBuf, (uint)_fdBuf.Length, wait);
+            _fdClear = 0;
+            if (_fdCount == 0)
+                _classicClear = _classicCount;
+        }
+
+        private void FillClassic(ZlgChannelHandle handle, int wait)
+        {
+            _classicHead = 0;
+            _classicCount = (int)ZLGCAN.ZCAN_Receive(handle, _classicBuf, (uint)_classicBuf.Length, wait);
+            _classicClear = 0;
+            if (_classicCount == 0)
+                _fdClear = _fdCount;
         }
 
         /// <summary>
