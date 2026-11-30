@@ -5,6 +5,7 @@ using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
+using CanKit.Core.Exceptions;
 using CanKit.Adapter.Candlelight.Native;
 
 namespace CanKit.Adapter.Candlelight;
@@ -72,10 +73,12 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
             opened = true;
             _handle = device;
         }
-        catch
+        catch (Exception ex)
         {
             if (opened) api.Close(device);
             if (device != IntPtr.Zero) api.FreeDevice(device);
+            if (NativeLibraryLoad.IsFailure(ex))
+                throw CandlelightCanException.NativeLibraryNotFound("Open", ex);
             throw;
         }
         finally
