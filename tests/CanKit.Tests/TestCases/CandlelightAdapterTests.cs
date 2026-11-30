@@ -416,7 +416,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         var receive = bus.ReceiveAsync(1, -1);
         bus.Dispose();
         (await Task.WhenAny(receive, Task.Delay(3000))).Should().Be(receive);
-        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await receive);
+        (await receive).Should().BeEmpty();
     }
 
     [Fact]

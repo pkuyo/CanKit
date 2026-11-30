@@ -271,8 +271,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
 
     private void ClearReceiveBuffer()
     {
-        var frames = _receive.ReceiveBatchAsync(0, 0, CancellationToken.None).GetAwaiter().GetResult();
-        foreach (var frame in frames) frame.CanFrame.Dispose();
+        _receive.Clear();
     }
     public float BusUsage() => throw new CanFeatureNotSupportedException(CanFeature.BusUsage, Options.Features);
     public CanErrorCounters ErrorCounters() => throw new CanFeatureNotSupportedException(CanFeature.ErrorCounters, Options.Features);
@@ -284,8 +283,11 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         try { _device.Stop(_channel, this); }
         finally
         {
-            lock (_publishGate) ClearReceiveBuffer();
-            _receive.ExceptionOccured(new ObjectDisposedException(nameof(CandlelightBus)));
+            lock (_publishGate)
+            {
+                _receive.Complete();
+                ClearReceiveBuffer();
+            }
             Interlocked.Exchange(ref _owner, null)?.Dispose();
         }
     }
