@@ -15,6 +15,7 @@ internal static class VendorAdapterPreload
         TryLoad("CanKit.Adapter.ControlCAN");
         TryLoad("CanKit.Adapter.ZLG");
         TryLoad("CanKit.Adapter.Virtual");
+        TryLoad("CanKit.Adapter.CANsub");
     }
 
     private static void TryLoad(string name)

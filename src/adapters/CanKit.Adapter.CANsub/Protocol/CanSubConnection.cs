@@ -1,0 +1,274 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace CanKit.Adapter.CANsub.Protocol;
+
+/// <summary>
+/// REST API and channel WebSocket of a CANsub, over TLS verified against the CANsub root certificate.
+/// The device certificate names the device hostnames, so for an IP address only the chain is verified.
+/// </summary>
+internal sealed class CanSubConnection : IDisposable
+{
+    private const string ApiVersion = "05.00";
+    private static readonly TimeSpan NetTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>CANsub root certificate (also in the CANsub documentation).</summary>
+    private const string RootCertificateBase64 =
+        "MIIBkDCCATegAwIBAgIUXNdJNtJWKeOF1jo//9d5b4ogt8MwCgYIKoZIzj0EAwIw" +
+        "FjEUMBIGA1UEAwwLQ0FOc3ViIHJvb3QwHhcNMjYwNDIxMDQ1NDQwWhcNNDYwNDE2" +
+        "MDQ1NDQwWjAWMRQwEgYDVQQDDAtDQU5zdWIgcm9vdDBZMBMGByqGSM49AgEGCCqG" +
+        "SM49AwEHA0IABE/d9+b3ev4iv6R2K75IE+V+6Tiy7F0FZCOfh/XgcUDrHjGRFdG1" +
+        "HM7g77ca+yBXebiZOLAhSaDgVghdF4nCLy6jYzBhMB0GA1UdDgQWBBQLrD8RSEnY" +
+        "1TuXPi9/acQRBcMD9zAfBgNVHSMEGDAWgBQLrD8RSEnY1TuXPi9/acQRBcMD9zAP" +
+        "BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggqhkjOPQQDAgNHADBE" +
+        "AiAknEW1MJy1PUO5I8T94ruNSqoFJ0aqrBXM8qBSEmWYhQIgc1wRS3jTucldvwKZ" +
+        "yXf3o3Cmm+ebthFrKw7Bk5LtbkY=";
+
+    /// <summary>Trusted root; tests replace it.</summary>
+    internal static X509Certificate2 RootCertificate { get; set; } =
+#if NET9_0_OR_GREATER
+        X509CertificateLoader.LoadCertificate(Convert.FromBase64String(RootCertificateBase64));
+#else
+        new(Convert.FromBase64String(RootCertificateBase64));
+#endif
+
+    private readonly HttpClient _http;
+#if NET7_0_OR_GREATER
+    private readonly SocketsHttpHandler _handler;
+#endif
+    private readonly string _host;
+    private readonly bool _isIp;
+    private readonly int _channel;
+    private ClientWebSocket? _ws;
+
+    public CanSubConnection(string host, int port, int channel)
+    {
+        _host = port == 443 ? host : $"{host}:{port}";
+        _isIp = IPAddress.TryParse(host, out _);
+        _channel = channel;
+#if NET7_0_OR_GREATER
+        // Resolve the address once to IPv4: mDNS (.local) lookups can be slow, and the REST calls and the
+        // WebSocket share one handler.
+        IPAddress? address = null;
+        _handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = NetTimeout,
+            ConnectCallback = async (context, token) =>
+            {
+                address ??= (await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token).ConfigureAwait(false))
+                    .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
+                    ?? throw new InvalidOperationException($"No IPv4 address for {context.DnsEndPoint.Host}.");
+                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), token)
+                        .ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            },
+            SslOptions =
+            {
+                RemoteCertificateValidationCallback = (_, cert, _, errors) => cert is not null && Validate(cert, errors)
+            }
+        };
+        _http = new HttpClient(_handler, disposeHandler: false)
+        {
+            BaseAddress = new Uri($"https://{_host}/api/"),
+            Timeout = NetTimeout
+        };
+#else
+        var handler = new HttpClientHandler
+        {
+            ServerCertificateCustomValidationCallback = (_, cert, _, errors) => cert is not null && Validate(cert, errors)
+        };
+        _http = new HttpClient(handler) { BaseAddress = new Uri($"https://{_host}/api/"), Timeout = NetTimeout };
+#endif
+    }
+
+    private bool Validate(X509Certificate certificate, SslPolicyErrors errors)
+    {
+        if (!_isIp && (errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0) return false;
+        if ((errors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0) return false;
+        using var cert = new X509Certificate2(certificate);
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.ExtraStore.Add(RootCertificate);
+#if NET5_0_OR_GREATER
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(RootCertificate);
+#else
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+#endif
+        if (!chain.Build(cert)) return false;
+        var anchor = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+        return anchor.RawData.SequenceEqual(RootCertificate.RawData);
+    }
+
+    public string Get(string path) => Request(HttpMethod.Get, path, null);
+
+    public string Request(HttpMethod method, string path, string? json)
+    {
+        using var request = new HttpRequestMessage(method, path.TrimStart('/'));
+        if (json is not null) request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        using var response = _http.SendAsync(request).ConfigureAwait(false).GetAwaiter().GetResult();
+        var body = response.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException(
+                $"CANsub {method} /api/{path.TrimStart('/')} failed: {(int)response.StatusCode} {response.ReasonPhrase}");
+        }
+        return body;
+    }
+
+    /// <summary>
+    /// Checks the API version and that the channel is free, replaces filters and periodic transmissions left by
+    /// a previous client, configures the channel and connects the channel WebSocket, which opens it.
+    /// </summary>
+    public void Open(string phyJson, IReadOnlyList<string> filtersJson)
+    {
+        var version = Get("version").Trim().Trim('"');
+        if (version != ApiVersion)
+            throw new InvalidOperationException($"Unsupported CANsub API version '{version}'.");
+
+        var ch = $"can/{_channel}";
+        var state = JsonString(Get(ch), "state");
+        if (state != "stopped")
+            throw new InvalidOperationException($"CANsub channel {_channel} cannot be opened (state: {state}).");
+
+        foreach (var kind in new[] { "filter", "transmit" })
+        {
+            foreach (var id in JsonIntArray(Get($"{ch}/{kind}")))
+                Request(HttpMethod.Delete, $"{ch}/{kind}/{id}", null);
+        }
+        foreach (var filter in filtersJson)
+            Request(HttpMethod.Post, $"{ch}/filter", filter);
+        Request(HttpMethod.Put, $"{ch}/phy", phyJson);
+
+        var ws = new ClientWebSocket();
+        // The default keep-alive sends unsolicited pongs, which make the CANsub close the channel.
+        ws.Options.KeepAliveInterval = TimeSpan.Zero;
+        var uri = new Uri($"wss://{_host}/api/can/{_channel}/ws");
+        using var cts = new CancellationTokenSource(NetTimeout);
+        try
+        {
+#if NET7_0_OR_GREATER
+            ws.ConnectAsync(uri, new HttpMessageInvoker(_handler, disposeHandler: false), cts.Token)
+                .ConfigureAwait(false).GetAwaiter().GetResult();
+#else
+#if NETCOREAPP2_1_OR_GREATER
+            ws.Options.RemoteCertificateValidationCallback = (_, cert, _, errors) => cert is not null && Validate(cert, errors);
+#else
+            LegacyValidation.Register(_host, this);
+#endif
+            ws.ConnectAsync(uri, cts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
+#endif
+        }
+        catch
+        {
+            ws.Dispose();
+            throw;
+        }
+        _ws = ws;
+    }
+
+    public Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer) =>
+        _ws!.ReceiveAsync(buffer, CancellationToken.None);
+
+    public Task SendAsync(byte[] data, CancellationToken token) =>
+        _ws!.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Binary, true, token);
+
+    /// <summary>
+    /// Sends a WebSocket close: the device transmits the frames it has queued, closes the channel and confirms.
+    /// </summary>
+    public Task CloseOutputAsync() =>
+        _ws!.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, string.Empty, CancellationToken.None);
+
+    /// <summary>Asks the device to discard the queued frames and complete the close.</summary>
+    public void AbortQueued()
+    {
+        try { Request(HttpMethod.Delete, $"can/{_channel}/ws", null); } catch { /* best effort */ }
+    }
+
+    public void Dispose()
+    {
+        _ws?.Dispose();
+        _http.Dispose();
+#if NET7_0_OR_GREATER
+        _handler.Dispose();
+#endif
+#if !NETCOREAPP2_1_OR_GREATER
+        LegacyValidation.Unregister(_host);
+#endif
+    }
+
+    // The device API returns small, flat JSON documents.
+    internal static string? JsonString(string json, string key)
+    {
+        var m = Regex.Match(json, $"\"{Regex.Escape(key)}\"\\s*:\\s*\"([^\"]*)\"");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    internal static long? JsonNumber(string json, string key)
+    {
+        var m = Regex.Match(json, $"\"{Regex.Escape(key)}\"\\s*:\\s*(-?\\d+)");
+        return m.Success ? long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : null;
+    }
+
+    internal static IEnumerable<long> JsonIntArray(string json) =>
+        Regex.Matches(json, "\\d+").Cast<Match>().Select(m => long.Parse(m.Value, CultureInfo.InvariantCulture));
+
+#if !NETCOREAPP2_1_OR_GREATER
+    /// <summary>
+    /// .NET Framework's ClientWebSocket has no per-connection certificate callback; validate CANsub hosts in the
+    /// global callback and leave other hosts to the previous callback or the default policy.
+    /// </summary>
+    private static class LegacyValidation
+    {
+        private static readonly Dictionary<string, CanSubConnection> Hosts = new(StringComparer.OrdinalIgnoreCase);
+        private static bool _installed;
+
+        public static void Register(string host, CanSubConnection connection)
+        {
+            lock (Hosts)
+            {
+                Hosts[host] = connection;
+                if (_installed) return;
+                var previous = ServicePointManager.ServerCertificateValidationCallback;
+                ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) =>
+                {
+                    CanSubConnection? match = null;
+                    if (sender is HttpWebRequest request)
+                    {
+                        lock (Hosts) Hosts.TryGetValue(request.RequestUri.Authority, out match);
+                    }
+                    if (match is not null) return cert is not null && match.Validate(cert, errors);
+                    return previous?.Invoke(sender, cert, chain, errors) ?? errors == SslPolicyErrors.None;
+                };
+                _installed = true;
+            }
+        }
+
+        public static void Unregister(string host)
+        {
+            lock (Hosts) Hosts.Remove(host);
+        }
+    }
+#endif
+}

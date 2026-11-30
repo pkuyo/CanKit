@@ -21,6 +21,17 @@
       ]
     },
     {
+      "id": "CanKit.Adapter.CANsub",
+      "project": "src/adapters/CanKit.Adapter.CANsub/CanKit.Adapter.CANsub.csproj",
+      "versionProperty": "CanKitAdapterCANsubVersion",
+      "pathPrefixes": [
+        "src/adapters/CanKit.Adapter.CANsub/"
+      ],
+      "dependsOn": [
+        "CanKit.Core"
+      ]
+    },
+    {
       "id": "CanKit.Adapter.ControlCAN",
       "project": "src/adapters/CanKit.Adapter.ControlCAN/CanKit.Adapter.ControlCAN.csproj",
       "versionProperty": "CanKitAdapterControlCANVersion",

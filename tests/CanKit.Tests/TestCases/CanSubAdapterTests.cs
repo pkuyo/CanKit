@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CanKit.Abstractions.API.Can.Definitions;
+using CanKit.Abstractions.API.Common;
+using CanKit.Abstractions.API.Common.Definitions;
+using CanKit.Adapter.CANsub;
+using CanKit.Adapter.CANsub.Protocol;
+using CanKit.Core;
+using CanKit.Core.Definitions;
+using FluentAssertions;
+using Xunit;
+
+namespace CanKit.Tests.TestCases;
+
+/// <summary>
+/// CANsub wire format (test vectors from the CANsub WebSocket API documentation) and channel configuration;
+/// no device is contacted.
+/// </summary>
+public class CanSubAdapterTests
+{
+    private static byte[] Hex(string s) =>
+        s.Split(' ').Select(b => Convert.ToByte(b, 16)).ToArray();
+
+    private static List<CanSubRecord> Decode(params string[] chunks)
+    {
+        var decoder = new CanSubProtocol.Decoder();
+        var records = new List<CanSubRecord>();
+        foreach (var chunk in chunks)
+            decoder.Decode(new ArraySegment<byte>(Hex(chunk)), records);
+        return records;
+    }
+
+    [Fact]
+    public void Decodes_Extended_Id_Frame() // TV-02
+    {
+        var r = Decode("7E 39 5D 18 27 C0 00 01 9F FF FF FF 00 82 83 9F 92 7E").Single();
+        r.Id.Should().Be(0x1FFFFFFF);
+        r.Extended.Should().BeTrue();
+        r.Data.Should().Equal(0x00);
+    }
+
+    [Fact]
+    public void Decodes_Fd_Frame_With_Brs_And_Tx_Acknowledgement() // TV-05, TV-08
+    {
+        var records = Decode("7E 00 00 00 00 00 00 C1 00 01 00 34 60 D0 54 7E",
+            "7E 00 00 00 00 00 00 11 00 01 00 12 34 69 CD 7E");
+        records[0].Fd.Should().BeTrue();
+        records[0].RtrOrBrs.Should().BeTrue();
+        records[1].Tx.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Reassembles_Split_Frames_And_Skips_Bad_Crc() // TV-10, TV-15, TV-20
+    {
+        var records = Decode("7E", "00 00 00 00 00 00", "01", "00 01", "00", "42 2D 3E 52", "7E",
+            "7E 00 00 00 00 00 00 01 00 02 02 00 00 00 00 7E",
+            "7E 00 00 00 00 00 00 20 00 00 00 00 00 00 01 00 01 00 EE D4 28 4E 7E");
+        records.Select(r => r.ErrorType).Should().Equal(null, 0, null);
+        records.Where(r => r.ErrorType is null).Select(r => r.Id).Should().Equal(1, 1);
+    }
+
+    [Fact]
+    public void Encodes_With_Byte_Stuffing() // TV-16
+    {
+        var payload = new List<byte>();
+        CanSubProtocol.AppendFrame(payload, CanFrame.Classic(1, Hex("7E 7E 7E 7E 7D 7D 7D 7D")));
+        CanSubProtocol.Encode(payload).Should().Equal(Hex(
+            "7E 00 00 00 00 00 00 08 00 01 7D 5E 7D 5E 7D 5E 7D 5E 7D 5D 7D 5D 7D 5D 7D 5D 67 49 97 08 7E"));
+    }
+
+    [Fact]
+    public void Fd_Timing_Uses_The_80_MHz_Clock()
+    {
+        var json = CanSubBus.PhyJson(CanProtocolMode.CanFd, CanBusTiming.FdDefault(500_000, 2_000_000),
+            ChannelWorkMode.Echo, errorFrames: false);
+        json.Should().Contain("\"timing\":{\"brp\":2,\"seg1\":63,\"seg2\":16,\"sjw\":4}")
+            .And.Contain("\"timing_data\":{\"brp\":2,\"seg1\":15,\"seg2\":4,\"sjw\":4}")
+            .And.Contain("\"tx_ack_frames\":true");
+    }
+
+    [Fact]
+    public void Filters_Map_To_Device_Filters()
+    {
+        CanSubBus.FiltersJson([]).Should().HaveCount(2, "the device accepts nothing without a filter");
+        var filters = CanSubBus.FiltersJson([
+            new FilterRule.Mask(0x123, 0x7FF),
+            new FilterRule.Range(0x18FEF100, 0x18FEF1FF, CanFilterIDType.Extend)
+        ]);
+        filters.Should().Equal(
+            "{\"is_extended\":false,\"is_range\":false,\"f1\":291,\"f2\":2047}",
+            "{\"is_extended\":true,\"is_range\":true,\"f1\":419361024,\"f2\":419361279}");
+    }
+
+    [Fact]
+    public void Endpoint_Is_Registered()
+    {
+        CanBus.QueryCapabilities("cansub://192.168.1.10/2").Features
+            .Should().HaveFlag(CanFeature.CanFd);
+    }
+}
