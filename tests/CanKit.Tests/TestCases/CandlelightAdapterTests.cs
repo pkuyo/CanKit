@@ -29,6 +29,26 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         Marshal.SizeOf<CandleNative.BitTiming>().Should().Be(20);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Open_Wraps_Candle_Library_Load_Failures(bool wrongBitness)
+    {
+        Exception loadFailure = wrongBitness
+            ? new BadImageFormatException("Candle.dll has the wrong bitness.")
+            : new DllNotFoundException("Candle.dll");
+        var api = new FakeCandleApi { ScanException = loadFailure };
+        var provider = new CandlelightProvider();
+
+        Action open = () => new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+
+        var exception = open.Should().Throw<CandlelightCanException>().Which;
+        exception.InnerException.Should().BeSameAs(loadFailure);
+        exception.Message.Should().Contain("Candle.dll");
+        exception.Message.Should().Contain("Candlelight USB-CAN driver");
+        if (wrongBitness) exception.Message.Should().Contain("invalid or does not match");
+    }
+
     [Fact]
     public void Classic_Frame_Conversion_Preserves_Id_Data_And_Flags()
     {
@@ -486,6 +506,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         private int _error = CandleNative.ReadTimeout;
         public readonly ConcurrentQueue<CandleNative.Frame> Sent = new();
         public bool FailOpen { get; set; }
+        public Exception? ScanException { get; set; }
         public bool FailStart { get; set; }
         public byte? FailStopChannel { get; set; }
         public volatile bool FailRead;
@@ -497,7 +518,12 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public int StopCountAtClose { get; private set; }
         public readonly ConcurrentQueue<byte> StoppedChannels = new();
         public void Push(CandleNative.Frame frame) => _frames.Enqueue(frame);
-        public bool Scan(out IntPtr list) { list = (IntPtr)1; return true; }
+        public bool Scan(out IntPtr list)
+        {
+            if (ScanException != null) throw ScanException;
+            list = (IntPtr)1;
+            return true;
+        }
         public bool FreeList(IntPtr list) { FreeListCount++; return true; }
         public bool ListLength(IntPtr list, out byte length) { length = 1; return true; }
         public bool GetDevice(IntPtr list, byte index, out IntPtr device) { device = (IntPtr)2; return true; }
