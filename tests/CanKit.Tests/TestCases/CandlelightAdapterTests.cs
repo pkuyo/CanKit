@@ -11,6 +11,7 @@ using CanKit.Abstractions.SPI.Registry.Core.Endpoints;
 using CanKit.Adapter.Candlelight;
 using CanKit.Adapter.Candlelight.Native;
 using CanKit.Core;
+using CanKit.Core.Exceptions;
 using FluentAssertions;
 using Xunit;
 
@@ -19,7 +20,7 @@ namespace CanKit.Tests.TestCases;
 public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
 {
     [Fact]
-    public void Native_Layouts_Match_The_Included_Wrapper()
+    public void Native_Layouts_Match_The_Candle_API()
     {
         Marshal.SizeOf<CandleNative.Frame>().Should().Be(24);
         Marshal.OffsetOf<CandleNative.Frame>(nameof(CandleNative.Frame.CanId)).ToInt32().Should().Be(4);
@@ -27,6 +28,22 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         Marshal.OffsetOf<CandleNative.Frame>(nameof(CandleNative.Frame.TimestampMicroseconds)).ToInt32().Should().Be(20);
         Marshal.SizeOf<CandleNative.Capabilities>().Should().Be(40);
         Marshal.SizeOf<CandleNative.BitTiming>().Should().Be(20);
+    }
+
+    [Fact]
+    public void ListenOnly_Requires_Channel_Capability()
+    {
+        var capabilities = FakeCandleApi.DefaultCapabilities;
+        capabilities.Feature &= ~(uint)CandleNative.Mode.ListenOnly;
+        var api = new FakeCandleApi { ChannelCapabilities = capabilities };
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+
+        Action open = () => NewBus(device, provider, 0, ChannelWorkMode.ListenOnly);
+
+        var exception = open.Should().Throw<CanFeatureNotSupportedException>().Which;
+        exception.RequestedFeature.Should().Be(CanFeature.ListenOnly);
+        exception.AvailableFeatures.Should().NotHaveFlag(CanFeature.ListenOnly);
     }
 
     [Theory]
@@ -532,7 +549,8 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool Close(IntPtr device) { StopCountAtClose = StopCount; CloseCount++; return true; }
         public bool FreeDevice(IntPtr device) { FreeDeviceCount++; return true; }
         public bool ChannelCount(IntPtr device, out byte count) { count = 2; return true; }
-        public bool GetCapabilities(IntPtr device, byte channel, out CandleNative.Capabilities capabilities) { capabilities = DefaultCapabilities; return true; }
+        public CandleNative.Capabilities ChannelCapabilities { get; set; } = DefaultCapabilities;
+        public bool GetCapabilities(IntPtr device, byte channel, out CandleNative.Capabilities capabilities) { capabilities = ChannelCapabilities; return true; }
         public bool SetTiming(IntPtr device, byte channel, ref CandleNative.BitTiming timing) => true;
         public bool Start(IntPtr device, byte channel, CandleNative.Mode mode) { if (FailStart) _error = 17; return !FailStart; }
         public bool Stop(IntPtr device, byte channel)

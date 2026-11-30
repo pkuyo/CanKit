@@ -5,7 +5,7 @@ Candlelight USB-CAN adapter for CanKit using the Candle native library.
 ## Requirements
 
 - Windows with a candlelight-compatible device and its WinUSB driver.
-- `Candle.dll` on the native library search path or beside the application executable. The DLL is not included in this package. The DLL supplied with this workspace is x64; use a process and DLL of matching architecture.
+- `Candle.dll` on the native library search path or beside the application executable. The DLL is not included in this package. Use a process and DLL of matching architecture.
 
 ## Usage
 

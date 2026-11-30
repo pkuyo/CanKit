@@ -166,8 +166,16 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 mode |= CandleNative.Mode.OneShot;
             if (options.AllowErrorInfo)
                 mode |= CandleNative.Mode.BusErrorReporting;
-            if (((uint)mode & ~caps.Feature) != 0)
-                throw new NotSupportedException("The Candle device does not support the requested channel mode.");
+            var availableFeatures = CanFeature.CanClassic | CanFeature.Echo |
+                ((caps.Feature & (uint)CandleNative.Mode.ListenOnly) != 0 ? CanFeature.ListenOnly : 0) |
+                ((caps.Feature & (uint)CandleNative.Mode.OneShot) != 0 ? CanFeature.TxRetryPolicy : 0) |
+                ((caps.Feature & (uint)CandleNative.Mode.BusErrorReporting) != 0 ? CanFeature.ErrorFrame : 0);
+            if (options.WorkMode == ChannelWorkMode.ListenOnly && (availableFeatures & CanFeature.ListenOnly) == 0)
+                throw new CanFeatureNotSupportedException(CanFeature.ListenOnly, availableFeatures);
+            if (options.TxRetryPolicy == TxRetryPolicy.NoRetry && (availableFeatures & CanFeature.TxRetryPolicy) == 0)
+                throw new CanFeatureNotSupportedException(CanFeature.TxRetryPolicy, availableFeatures);
+            if (options.AllowErrorInfo && (availableFeatures & CanFeature.ErrorFrame) == 0)
+                throw new CanFeatureNotSupportedException(CanFeature.ErrorFrame, availableFeatures);
             if ((caps.Feature & (uint)CandleNative.Mode.HardwareTimestamp) != 0)
                 mode |= CandleNative.Mode.HardwareTimestamp;
             if (!_api.SetTiming(_handle, channel, ref timing))
@@ -176,10 +184,7 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 throw Error(_api, _handle, "start channel");
             _channels.Add(channel, bus);
             Monitor.PulseAll(_gate);
-            options.Features = CanFeature.CanClassic | CanFeature.Echo |
-                ((caps.Feature & (uint)CandleNative.Mode.ListenOnly) != 0 ? CanFeature.ListenOnly : 0) |
-                ((caps.Feature & (uint)CandleNative.Mode.OneShot) != 0 ? CanFeature.TxRetryPolicy : 0) |
-                ((caps.Feature & (uint)CandleNative.Mode.BusErrorReporting) != 0 ? CanFeature.ErrorFrame : 0);
+            options.Features = availableFeatures;
             options.Capabilities = new Capability(options.Features);
         }
     }
