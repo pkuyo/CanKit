@@ -42,7 +42,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         if (options.InternalResistance)
             throw new NotSupportedException("Candle.dll does not expose termination control.");
         if (options.WorkMode != ChannelWorkMode.Normal && options.WorkMode != ChannelWorkMode.ListenOnly && options.WorkMode != ChannelWorkMode.Echo)
-            throw new NotSupportedException("Unsupported Candlelight work mode.");
+            throw new ArgumentOutOfRangeException(nameof(options.WorkMode));
         if (options.AsyncBufferCapacity <= 0)
             options.AsyncBufferCapacity = CandlelightBusOptions.DefaultAsyncBufferCapacity;
         _channel = (byte)options.ChannelIndex;
