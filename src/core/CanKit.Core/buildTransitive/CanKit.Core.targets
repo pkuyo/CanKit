@@ -1,18 +1,12 @@
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <PropertyGroup>
-    <CanKitRegistrationsGenerated>$(IntermediateOutputPath)CanKit.Registrations.g.cs</CanKitRegistrationsGenerated>
-  </PropertyGroup>
-
-  <ItemGroup Condition=" '@(CanKitRegistrationType)' != '' ">
-    <Compile Include="$(MSBuildThisFileDirectory)CanKit.ModuleInitializerAttribute.cs"
-             Link="CanKit.Generated\CanKit.ModuleInitializerAttribute.cs"
-             Visible="false" />
-  </ItemGroup>
-
   <Target Name="CanKit_GenerateStaticRegistrations"
           AfterTargets="ResolveReferences"
           BeforeTargets="CoreCompile"
-          Condition=" '@(CanKitRegistrationType)' != '' ">
+          Condition=" '$(Language)' == 'C#' And '$(CanKitAutoRegister)' != 'false' And '@(CanKitRegistrationType)' != '' ">
+    <PropertyGroup>
+      <CanKitRegistrationsGenerated Condition=" '$(CanKitRegistrationsGenerated)' == '' ">$(IntermediateOutputPath)CanKit.Registrations.g.cs</CanKitRegistrationsGenerated>
+    </PropertyGroup>
+
     <ItemGroup>
       <_CanKitRegistrationTypes Remove="@(_CanKitRegistrationTypes)" />
       <_CanKitRegistrationLines Remove="@(_CanKitRegistrationLines)" />
@@ -26,9 +20,10 @@
     <ItemGroup>
       <_CanKitRegistrationLines Include="// &lt;auto-generated /&gt;" />
       <_CanKitRegistrationLines Include="namespace CanKit.Core.Internal {" />
-      <_CanKitRegistrationLines Include="    internal static class CanKitModuleInitializer {" />
-      <_CanKitRegistrationLines Include="        [global::System.Runtime.CompilerServices.ModuleInitializer]" />
-      <_CanKitRegistrationLines Include="        internal static void Initialize() {" />
+      <_CanKitRegistrationLines Include="    internal static class CanKitRegistrations {" />
+      <_CanKitRegistrationLines Include="        [global::System.Runtime.CompilerServices.ModuleInitializer]"
+                                Condition=" '$(TargetFrameworkIdentifier)' == '.NETCoreApp' And $([MSBuild]::VersionGreaterThanOrEquals('$(TargetFrameworkVersion)', '5.0')) " />
+      <_CanKitRegistrationLines Include="        internal static void RegisterAll() {" />
       <_CanKitRegistrationCalls Include="@(_CanKitRegistrationTypes-&gt;'            global::%(Identity).Register()%3B')" />
       <_CanKitRegistrationLines Include="@(_CanKitRegistrationCalls)" />
       <_CanKitRegistrationLines Include="        }" />
@@ -44,6 +39,7 @@
 
     <ItemGroup>
       <Compile Include="$(CanKitRegistrationsGenerated)" Visible="false" />
+      <FileWrites Include="$(CanKitRegistrationsGenerated)" />
     </ItemGroup>
   </Target>
 </Project>

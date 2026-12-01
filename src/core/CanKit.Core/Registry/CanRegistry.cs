@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+#if !NET5_0_OR_GREATER
+using System.Reflection;
+#endif
 using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
@@ -218,6 +221,9 @@ public partial class CanRegistry
 
     private static CanRegistry BuildRegistry()
     {
+#if !NET5_0_OR_GREATER
+        TryInvokeGeneratedRegistrations();
+#endif
         var snapshot = CanRegistryBootstrap.Freeze();
         if (snapshot.Adapters.Length == 0)
             throw new InvalidOperationException(
@@ -228,6 +234,45 @@ public partial class CanRegistry
         registry.ExecuteRegistrationPipeline(snapshot);
         return registry;
     }
+
+#if !NET5_0_OR_GREATER
+    private static void TryInvokeGeneratedRegistrations()
+    {
+        var visited = new HashSet<Assembly>();
+        var entry = Assembly.GetEntryAssembly();
+        if (entry is not null && visited.Add(entry))
+        {
+            TryInvokeGeneratedRegistrations(entry);
+        }
+
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (assembly.IsDynamic || !visited.Add(assembly)) continue;
+            TryInvokeGeneratedRegistrations(assembly);
+        }
+    }
+
+    private static void TryInvokeGeneratedRegistrations(Assembly assembly)
+    {
+        try
+        {
+            var generatedType = assembly.GetType("CanKit.Core.Internal.CanKitRegistrations", throwOnError: false);
+            var registerAll = generatedType?.GetMethod(
+                "RegisterAll",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            registerAll?.Invoke(null, null);
+        }
+        catch (Exception ex)
+        {
+            CanKitLogger.LogWarning(
+                $"Failed to invoke generated CanKit registrations in '{assembly.GetName().Name}'.",
+                ex);
+        }
+    }
+#endif
 }
 
 public partial class CanRegistry

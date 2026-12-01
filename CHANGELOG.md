@@ -6,8 +6,7 @@
 
 * Kvaser CANlib adapter binds `canlib32` (Windows, stdcall) and `libcanlib.so` (Linux, cdecl), including cdecl notify callbacks on Linux. Opening on Linux no longer depends on the Windows `canlib32` ABI. Fake builds are unchanged.
 * Vendor adapters wrap a missing or wrong-bitness native library (`DllNotFoundException` / `BadImageFormatException`) at the first Open/constructor native call as adapter-specific `CanNativeCallException` types, with `CanKitErrorCode.NativeLibraryNotFound`, the original exception retained, and a message that names the DLL and the vendor runtime. Fake builds are unchanged.
-* CanKit packages now support trimming and NativeAOT through build-time generated, strongly typed component registration. Applications no longer need to root complete CanKit assemblies. On `netstandard2.0` / .NET Framework hosts, C# 9.0+ projects register via `[ModuleInitializer]` while default C# 7.3 projects compile cleanly without `[ModuleInitializer]` and invoke the generated `CanKitRegistrations.RegisterAll()` on first registry access; `<CanKitAutoRegister>` and `<CanKitEmitModuleInitializerAttribute>` MSBuild properties allow opting out when needed.
-* NuGet validation publishes and runs both NativeAOT and trimmed, self-contained Virtual smoke applications on Windows x64, and builds and runs a .NET Framework 4.8 Virtual smoke application under both default C# 7.3 and C# 9.0. All smoke modes verify generated registration and a frame roundtrip, and treat compilation, trimming, and AOT warnings as errors.
+* CanKit packages support trimming and NativeAOT. Adapter registration calls are generated at build time from the referenced adapter packages, so applications no longer root whole CanKit assemblies. Setting the `CanKitAutoRegister` MSBuild property to `false` turns this off; see [Getting Started](docs/getting-started.md).
 
 ### Fixed
 
@@ -46,8 +45,6 @@
 * ControlCAN declared `VCI_FILTER_RECORD` with three `ulong` fields (24 bytes) instead of the vendor's three `DWORD` fields (12 bytes), and passed the address of the record pointer instead of the record to `VCI_SetReference(RefType = 1)`. The driver therefore read a range filter from the wrong memory. The record is now 12 bytes and the call receives a pointer to the record. `ControlCanNativeLayoutTests` pins the sizes and offsets of the ControlCAN structs; the fake reads the record the way the vendor library does.
 * `bus.WithQueuedTx()` threw `CanBusConfigurationException` for any bus opened without `EnableErrorInfo()`, because `QueuedCanBus` subscribed to the inner `ErrorFrameReceived` in its constructor. The inner subscription is now made when the first consumer subscribes to the wrapper's `ErrorFrameReceived` and released with the last one, so a bus without error info can be wrapped and the configuration error surfaces at subscription time, as it does on the inner bus. `Dispose()` detaches the wrapper's forwarders from the inner bus.
 * Kvaser ignored `ChannelWorkMode.ListenOnly`: the channel kept acknowledging and transmitting. It is now opened with `canDRIVER_SILENT` (`canSetBusOutputControl`, before bus-on). Opening fails if the driver type cannot be read back or does not read back as silent. Channels without `canCHANNEL_CAP_SILENT_MODE` (e.g. Leaf Light v2, CANlib virtual channels) now throw `CanFeatureNotSupportedException` for ListenOnly instead of running in normal mode, because CANlib accepts the call there but ignores it.
-* Initializing `CanRegistry` without any adapter registrations now reports how to call `CanKitRegistration.Register()` or check NuGet build assets.
-* The package smoke project now explicitly registers Virtual when using local project references; NuGet builds continue to exercise generated registration.
 
 ### Deprecated
 
@@ -56,7 +53,7 @@
 ### Breaking Changes
 
 * Removed the unfinished ISO-TP transport, its public API/SPI types, and PCAN ISO-TP support. The `CanKit.Transport.IsoTp` project and its solution/package entries are no longer included.
-* Runtime reflection-based component discovery has been replaced by static registration. `[CanRegistryEntry]` alone no longer registers custom or third-party adapters. Such adapters must provide a `CanKitRegistration.Register()` entry point and arrange for it to be called, either explicitly or through NuGet build assets. Direct DLL/ProjectReference consumers (and non-C# or `packages.config` hosts that do not run CanKit's MSBuild targets) must call each adapter's registration entry point before first using `CanBus` or `CanRegistry`.
+* Runtime reflection-based component discovery has been replaced by static registration. `[CanRegistryEntry]` alone no longer registers custom or third-party adapters. Such adapters must provide a `CanKitRegistration.Register()` entry point and arrange for it to be called, either explicitly or through NuGet build assets. Projects where CanKit's MSBuild targets do not run (direct DLL or `ProjectReference` references, `packages.config`, languages other than C#) must call each adapter's `CanKitRegistration.Register()` before first using `CanBus` or `CanRegistry`; if no adapter is registered, that first use throws an `InvalidOperationException` that explains this.
 * The component registrations are permanently frozen on first access to `CanRegistry.Registry`, including through `CanBus`. Adapters and extensions cannot be added after initialization; register all plugins beforehand.
 
 ## 0.5.6

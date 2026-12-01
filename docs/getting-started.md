@@ -20,9 +20,9 @@ dotnet add package CanKit.Adapter.ZLG
 dotnet add package CanKit.Adapter.Virtual
 ```
 
-CanKit.Core generates strongly typed adapter registration calls from your references at build time. No runtime assembly scanning or manual registration is needed.
+CanKit.Core generates adapter registration calls from your NuGet references so trimming and NativeAOT can track the adapters. Projects targeting .NET 5 or later run these calls in a module initializer. On .NET Framework, registration runs on first registry access.
 
-When referencing an adapter DLL or project directly instead of consuming its NuGet build assets, call the adapter's `CanKitRegistration.Register()` method before first using `CanBus`.
+If CanKit's MSBuild targets do not run for your project, call each adapter's `CanKitRegistration.Register()` before first using `CanBus` or `CanRegistry`. This is the case when you reference an adapter DLL or project directly (`ProjectReference`), use `packages.config`, or build in a language other than C#. The same applies if you turn generated registration off by setting the `CanKitAutoRegister` MSBuild property to `false`.
 
 ## 2) Install Drivers / Native Runtimes
 
