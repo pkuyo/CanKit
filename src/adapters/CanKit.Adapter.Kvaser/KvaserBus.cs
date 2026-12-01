@@ -712,13 +712,17 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
 
                 // The transceiver already reported the diagnostic; error frames are not data.
                 if (rec.CanFrame.IsErrorFrame)
+                {
+                    rec.CanFrame.Dispose();
                     continue;
+                }
 
                 var useSw = (Options.EnabledSoftwareFallback & CanFeature.RangeFilter) != 0 && _pred is not null;
                 if (useSw)
                 {
                     if (!_pred!(rec.CanFrame))
                     {
+                        rec.CanFrame.Dispose();
                         continue;
                     }
                 }

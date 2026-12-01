@@ -15,6 +15,7 @@
 
 ### Fixed
 
+* Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * Kvaser in `ChannelWorkMode.Echo` never signalled the channel's own frames on a quiet bus: the notify callback was registered for `canNOTIFY_RX` only, while a transmit acknowledgement (`canMSG_TXACK`) is reported with `canNOTIFY_TX` (`0x2`). The mask now includes `canNOTIFY_TX` in Echo mode, so own frames are received without a foreign frame arriving first (#70).
 * PCAN in `ChannelWorkMode.Echo` delivered the channel's own frames without `CanReceiveData.IsEcho`, so they could not be told from frames of other nodes. The classic and the FD transceiver now set `IsEcho` from `PCAN_MESSAGE_ECHO` (MSGTYPE `0x20`).
 * ControlCAN batch `Transmit` compared the running write total to `BATCH_COUNT` (64), so a second full native batch aborted the rest of the payload (128 frames sent, remainder dropped). The short-write check now uses this `VCI_Transmit` call's return value. `VCI_Receive` marshals the receive array as `[Out]` so native fills copy back into managed memory.

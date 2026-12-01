@@ -88,7 +88,8 @@ public class KvaserOverrunObservationTests
     [InlineData(true, 0)]
     public async Task An_Error_Frame_Produces_One_Diagnostic_And_No_Data(bool fd, int overrun)
     {
-        using var bus = Open(fd);
+        var allocator = new CountingBufferAllocator();
+        using var bus = Open(fd, configure: cfg => cfg.BufferAllocator(allocator));
         var errors = new ConcurrentQueue<ICanErrorInfo>();
         var observed = new ConcurrentQueue<int>();
         bus.ErrorFrameReceived += (_, error) => errors.Enqueue(error);
@@ -99,8 +100,12 @@ public class KvaserOverrunObservationTests
         Canlib.InjectReceiveFrame(bus.Handle, 0, new byte[8], flags, 11);
         Canlib.InjectReceiveFrame(bus.Handle, 0x321, new byte[] { 9 }, 0);
 
-        (await pending).Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x321);
+        var delivered = (await pending).Should().ContainSingle().Subject;
+        delivered.CanFrame.ID.Should().Be(0x321);
         observed.Should().Equal(0x321);
+        allocator.Outstanding.Should().Be(1, "the error frame's buffer is returned; only the delivered one is held");
+        delivered.CanFrame.Dispose();
+        allocator.Outstanding.Should().Be(0);
         var error = errors.Should().ContainSingle().Subject;
         ((error.ControllerStatus & CanControllerStatus.RxOverflow) != 0).Should().Be(overrun != 0);
         error.Type.Should().Be(overrun != 0 ? FrameErrorType.Controller : FrameErrorType.Unknown);
@@ -267,9 +272,13 @@ public class KvaserOverrunObservationTests
     [InlineData(true)]
     public async Task Software_Range_Filter_Drops_Data_But_Preserves_Observed_Overrun(bool fd)
     {
+        var allocator = new CountingBufferAllocator();
         using var bus = Open(fd, configure: cfg =>
+        {
+            cfg.BufferAllocator(allocator);
             cfg.SoftwareFeaturesFallBack(CanFeature.RangeFilter)
-                .RangeFilter(0x200, 0x2FF, CanFilterIDType.Standard));
+                .RangeFilter(0x200, 0x2FF, CanFilterIDType.Standard);
+        });
         var errors = new ConcurrentQueue<ICanErrorInfo>();
         var observed = new ConcurrentQueue<int>();
         bus.ErrorFrameReceived += (_, error) => errors.Enqueue(error);
@@ -280,9 +289,13 @@ public class KvaserOverrunObservationTests
         Canlib.InjectReceiveFrame(bus.Handle, 0x100, new byte[] { 1 }, frameFlags | Canlib.canMSGERR_SW_OVERRUN);
         Canlib.InjectReceiveFrame(bus.Handle, 0x200, new byte[] { 2 }, frameFlags);
 
-        (await pending).Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x200);
+        var delivered = (await pending).Should().ContainSingle().Subject;
+        delivered.CanFrame.ID.Should().Be(0x200);
         observed.Should().Equal(0x200);
         errors.Should().ContainSingle().Which.ControllerStatus.Should().HaveFlag(CanControllerStatus.RxOverflow);
+        allocator.Outstanding.Should().Be(1, "the rejected frame's buffer is returned; only the delivered one is held");
+        delivered.CanFrame.Dispose();
+        allocator.Outstanding.Should().Be(0);
     }
 
     [Theory]
