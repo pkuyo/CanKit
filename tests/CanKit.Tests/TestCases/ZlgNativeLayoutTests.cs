@@ -41,6 +41,9 @@ public class ZlgNativeLayoutTests
     {
         Marshal.SizeOf<ZLGCAN.ZCLOUD_CHNINFO>().Should().Be(4);
         Marshal.SizeOf<ZLGCAN.ZCLOUD_DEVINFO>().Should().Be(492);
+        Offset<ZLGCAN.ZCLOUD_DEVINFO>(nameof(ZLGCAN.ZCLOUD_DEVINFO.name)).Should().Be(132);
+        Offset<ZLGCAN.ZCLOUD_DEVINFO>(nameof(ZLGCAN.ZCLOUD_DEVINFO.fwVer)).Should().Be(324);
+        Offset<ZLGCAN.ZCLOUD_DEVINFO>(nameof(ZLGCAN.ZCLOUD_DEVINFO.hwVer)).Should().Be(340);
         Offset<ZLGCAN.ZCLOUD_DEVINFO>(nameof(ZLGCAN.ZCLOUD_DEVINFO.channels)).Should().Be(426);
 
         var is64Bit = IntPtr.Size == 8;

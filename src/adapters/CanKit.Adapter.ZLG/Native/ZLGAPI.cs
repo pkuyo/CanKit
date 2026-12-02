@@ -470,29 +470,30 @@ namespace CanKit.Adapter.ZLG.Native
             public byte isDownload;
         }
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+        [StructLayout(LayoutKind.Sequential)]
         public struct ZCLOUD_DEVINFO
         {
-            public int            devIndex;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           type;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           id;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           name;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           owner;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           model;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)]
-            public string           fwVer;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 16)]
-            public string           hwVer;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
-            public string           serial;
-            public int            status;  // 0:online，1:offline
-            public byte           bGpsUpload;
-            public byte           channelCnt;
+            public int devIndex;
+            // ZlgCloud.dll stores UTF-8 from the device-list JSON in these inline char arrays.
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] type;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] id;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] name;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] owner;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] model;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+            public byte[] fwVer;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)]
+            public byte[] hwVer;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] serial;
+            public int status;  // 0:online，1:offline
+            public byte bGpsUpload;
+            public byte channelCnt;
 
             [MarshalAs(UnmanagedType.ByValArray, SizeConst = ZCLOUD_MAX_CHANNEL)]
             public ZCLOUD_CHNINFO[] channels;
