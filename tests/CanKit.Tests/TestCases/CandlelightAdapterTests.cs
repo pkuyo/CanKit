@@ -119,6 +119,27 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Fact]
+    public async Task Reader_Uses_Bounded_Read_Timeout_And_Drains_Bursts()
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = NewBus(device, provider, 0);
+        api.Push(Frame(0, 1));
+        api.Push(Frame(0, 2));
+        api.Push(Frame(0, 3));
+
+        var received = await bus.ReceiveAsync(3, 3000);
+
+        received.Should().HaveCount(3);
+        received[0].CanFrame.ID.Should().Be(1);
+        received[1].CanFrame.ID.Should().Be(2);
+        received[2].CanFrame.ID.Should().Be(3);
+        api.LastReadTimeoutMilliseconds.Should().Be(2);
+        foreach (var item in received) item.CanFrame.Dispose();
+    }
+
+    [Fact]
     public void Timing_Uses_Requested_Bitrate_And_Sample_Point()
     {
         var timing = CandleTiming.Calculate(FakeCandleApi.DefaultCapabilities, 500_000, 875);
@@ -532,6 +553,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public int FreeDeviceCount { get; private set; }
         public int FreeListCount { get; private set; }
         public int StopCount { get; private set; }
+        public uint LastReadTimeoutMilliseconds { get; private set; }
         public int StopCountAtClose { get; private set; }
         public readonly ConcurrentQueue<byte> StoppedChannels = new();
         public void Push(CandleNative.Frame frame) => _frames.Enqueue(frame);
@@ -563,9 +585,10 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool Send(IntPtr device, byte channel, ref CandleNative.Frame frame) { Sent.Enqueue(frame); return true; }
         public bool Read(IntPtr device, out CandleNative.Frame frame, uint timeoutMilliseconds)
         {
+            LastReadTimeoutMilliseconds = timeoutMilliseconds;
             if (FailRead) { frame = default; _error = 17; return false; }
             if (_frames.TryDequeue(out frame)) return true;
-            Thread.Sleep(1);
+            Thread.Sleep((int)timeoutMilliseconds);
             _error = CandleNative.ReadTimeout;
             return false;
         }
