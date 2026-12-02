@@ -93,7 +93,6 @@ namespace CanKit.Adapter.ZLG
             {
                 ApplyConfig(options);
 
-                ZLGCAN.ZCAN_SetValue(_devicePtr, options.ChannelIndex+"/clear_auto_send", "0");
                 /*
                 if (ZLGCAN.ZCAN_GetDeviceInf(_devicePtr, out var deviceInfo) == ZlgErr.StatusOk)
                 {
@@ -149,11 +148,11 @@ namespace CanKit.Adapter.ZLG
 
 
                 var handle = ZLGCAN.ZCAN_InitCAN(device.NativeHandler, (uint)Options.ChannelIndex, ref config);
-                CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
                 handle.SetDevice(device.NativeHandler.DangerousGetHandle());
                 _handle = handle;
                 NativeHandle = new BusNativeHandle(_handle.DangerousGetHandle());
                 ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
+                CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
 
                 try
                 {
@@ -164,6 +163,11 @@ namespace CanKit.Adapter.ZLG
                 ApplyConfigAfterInit(options);
 
                 ZlgErr.ThrowIfError(ZLGCAN.ZCAN_StartCAN(_handle), nameof(ZLGCAN.ZCAN_StartCAN), _handle);
+
+                // Drop periodic send tables left over from an earlier session. This runs after
+                // ZCAN_StartCAN because setting the property before ZCAN_InitCAN makes the start
+                // fail on classic devices such as USBCAN-2E-U.
+                TryClearAutoSend(options.ChannelIndex);
                 _transceiver = transceiver;
                 CanKitLogger.LogDebug("ZLG: Initial options applied.");
             }
@@ -183,6 +187,24 @@ namespace CanKit.Adapter.ZLG
         }
 
         public BusNativeHandle NativeHandle { get; }
+
+        private void TryClearAutoSend(int channelIndex)
+        {
+            // Best effort: this only cleans up stale state, so a device that rejects the
+            // property must not prevent the channel from opening.
+            try
+            {
+                var status = ZLGCAN.ZCAN_SetValue(_devicePtr, channelIndex + "/clear_auto_send", "0");
+                if (status != ZlgErr.StatusOk)
+                {
+                    CanKitLogger.LogDebug($"ZLG: clear_auto_send was not applied (status {status}).");
+                }
+            }
+            catch (Exception ex) when (!NativeLibraryLoad.IsFailure(ex))
+            {
+                CanKitLogger.LogDebug($"ZLG: clear_auto_send failed: {ex.Message}");
+            }
+        }
 
         public void Reset()
         {
