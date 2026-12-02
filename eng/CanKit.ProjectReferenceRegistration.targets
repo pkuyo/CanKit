@@ -1,0 +1,12 @@
+<Project>
+  <Import Project="$(MSBuildThisFileDirectory)..\src\core\CanKit.Core\buildTransitive\CanKit.Core.targets" />
+
+  <!-- ProjectReference builds do not import the adapters' NuGet registration items. -->
+  <Target Name="CanKit_CollectReferencedAdapters" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <_CanKitAdapterDll Include="@(ReferenceCopyLocalPaths)"
+          Condition=" '%(ReferenceCopyLocalPaths.Extension)' == '.dll' And $([System.String]::Copy('%(ReferenceCopyLocalPaths.Filename)').StartsWith('CanKit.Adapter.', System.StringComparison.Ordinal)) " />
+      <CanKitRegistrationType Include="@(_CanKitAdapterDll->'%(Filename).CanKitRegistration')" />
+    </ItemGroup>
+  </Target>
+</Project>

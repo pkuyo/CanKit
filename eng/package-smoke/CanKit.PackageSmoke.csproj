@@ -34,4 +34,6 @@
     <PackageReference Include="CanKit.Adapter.Virtual" Version="$(CanKitAdapterVirtualVersion)" />
     <PackageReference Include="CanKit.Adapter.ZLG" Version="$(CanKitAdapterZLGVersion)" />
   </ItemGroup>
+
+  <Import Project="..\CanKit.ProjectReferenceRegistration.targets" Condition="'$(UseLocalProjectReferences)' == 'true'" />
 </Project>

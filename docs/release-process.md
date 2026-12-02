@@ -37,6 +37,13 @@ Package-level notes:
 4. Publish only the packages whose versions changed.
 5. Create a GitHub Release containing only the published packages and their symbol packages.
 
+Package validation restores CanKit packages exclusively from the freshly built local artifacts. It then runs smoke programs that rely on generated registration alone, open Virtual buses, and check a frame roundtrip:
+
+- `eng/aot-smoke`, published as NativeAOT and as a trimmed, self-contained application on Windows x64.
+- `eng/net48-smoke`, built and run on .NET Framework 4.8, where the generated registration runs on first use of `CanRegistry`.
+
+These smoke builds treat compiler, trimming, and AOT warnings as errors and report trimming warnings per dependency. NuGet vulnerability-audit warnings (NU1901–NU1904) stay warnings.
+
 Required GitHub repository secret:
 
 - `NUGET_USER`: the nuget.org profile username (not an email address).
