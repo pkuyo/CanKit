@@ -14,6 +14,7 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
 {
     private const uint ReadTimeoutMilliseconds = 2;
     private readonly object _gate = new();
+    private readonly object _sendGate = new();
     private readonly Dictionary<byte, CandlelightBus> _channels = new();
     private readonly IntPtr _handle;
     private readonly ICandleApi _api;
@@ -122,94 +123,106 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
         }
         foreach (var channel in channels) channel.EnqueueFault(new ObjectDisposedException(nameof(CandlelightDevice)));
         _reader.Join();
-        foreach (var channel in channelIds)
+        lock (_sendGate)
         {
-            try { _api.Stop(_handle, channel); }
-            catch { }
+            foreach (var channel in channelIds)
+            {
+                try { _api.Stop(_handle, channel); }
+                catch { }
+            }
+            try { _api.Close(_handle); }
+            finally { _api.FreeDevice(_handle); }
         }
-        try { _api.Close(_handle); }
-        finally { _api.FreeDevice(_handle); }
     }
 
     internal IntPtr Handle => _handle;
 
     internal void Start(byte channel, CandlelightBus bus, CandlelightBusOptions options)
     {
-        lock (_gate)
+        lock (_sendGate)
         {
-            ThrowIfUnavailable();
-            if (_channels.ContainsKey(channel))
-                throw new InvalidOperationException($"Candle channel {channel} is already open.");
-            if (!_api.ChannelCount(_handle, out var count))
-                throw Error(_api, _handle, "query channel count");
-            if (channel >= count)
-                throw new ArgumentOutOfRangeException(nameof(channel));
-            if (!_api.GetCapabilities(_handle, channel, out var caps))
-                throw Error(_api, _handle, "query channel capabilities");
-            var nominal = options.BitTiming.Classic?.Nominal ?? throw new ArgumentException("Classic CAN timing is required.");
-            var clockMHz = options.BitTiming.Classic?.clockMHz;
-            if (clockMHz.HasValue && (ulong)clockMHz.Value * 1_000_000 != caps.Clock)
-                throw new ArgumentException("The configured CAN clock does not match the device clock.");
-            if (nominal.Segments is { } configured &&
-                (configured.Tseg1 < caps.Tseg1Min || configured.Tseg1 > caps.Tseg1Max ||
-                 configured.Tseg2 < caps.Tseg2Min || configured.Tseg2 > caps.Tseg2Max ||
-                 configured.Sjw == 0 || configured.Sjw > caps.SjwMax || configured.Sjw > configured.Tseg2 ||
-                 configured.Brp < caps.BrpMin || configured.Brp > caps.BrpMax ||
-                 caps.BrpIncrement == 0 || configured.Brp % caps.BrpIncrement != 0))
-                throw new ArgumentException("The configured bit timing is outside the device capabilities.");
-            var timing = nominal.Segments is { } segments
-                ? new CandleNative.BitTiming { PropSeg = segments.Tseg1 / 2, PhaseSeg1 = segments.Tseg1 - segments.Tseg1 / 2, PhaseSeg2 = segments.Tseg2, Sjw = segments.Sjw, Brp = segments.Brp }
-                : CandleTiming.Calculate(caps, nominal.Bitrate ?? throw new ArgumentException("A CAN bitrate is required."), nominal.SamplePointPermille ?? 875);
-            var mode = CandleNative.Mode.Normal;
-            if (options.WorkMode == ChannelWorkMode.ListenOnly)
-                mode |= CandleNative.Mode.ListenOnly;
-            if (options.TxRetryPolicy == TxRetryPolicy.NoRetry)
-                mode |= CandleNative.Mode.OneShot;
-            if (options.AllowErrorInfo)
-                mode |= CandleNative.Mode.BusErrorReporting;
-            var availableFeatures = CanFeature.CanClassic | CanFeature.Echo |
-                ((caps.Feature & (uint)CandleNative.Mode.ListenOnly) != 0 ? CanFeature.ListenOnly : 0) |
-                ((caps.Feature & (uint)CandleNative.Mode.OneShot) != 0 ? CanFeature.TxRetryPolicy : 0) |
-                ((caps.Feature & (uint)CandleNative.Mode.BusErrorReporting) != 0 ? CanFeature.ErrorFrame : 0);
-            if (options.WorkMode == ChannelWorkMode.ListenOnly && (availableFeatures & CanFeature.ListenOnly) == 0)
-                throw new CanFeatureNotSupportedException(CanFeature.ListenOnly, availableFeatures);
-            if (options.TxRetryPolicy == TxRetryPolicy.NoRetry && (availableFeatures & CanFeature.TxRetryPolicy) == 0)
-                throw new CanFeatureNotSupportedException(CanFeature.TxRetryPolicy, availableFeatures);
-            if (options.AllowErrorInfo && (availableFeatures & CanFeature.ErrorFrame) == 0)
-                throw new CanFeatureNotSupportedException(CanFeature.ErrorFrame, availableFeatures);
-            if ((caps.Feature & (uint)CandleNative.Mode.HardwareTimestamp) != 0)
-                mode |= CandleNative.Mode.HardwareTimestamp;
-            if (!_api.SetTiming(_handle, channel, ref timing))
-                throw Error(_api, _handle, "set bit timing");
-            if (!_api.Start(_handle, channel, mode))
-                throw Error(_api, _handle, "start channel");
-            _channels.Add(channel, bus);
-            Monitor.PulseAll(_gate);
-            options.Features = availableFeatures;
-            options.Capabilities = new Capability(options.Features);
+            lock (_gate)
+            {
+                ThrowIfUnavailable();
+                if (_channels.ContainsKey(channel))
+                    throw new InvalidOperationException($"Candle channel {channel} is already open.");
+                if (!_api.ChannelCount(_handle, out var count))
+                    throw Error(_api, _handle, "query channel count");
+                if (channel >= count)
+                    throw new ArgumentOutOfRangeException(nameof(channel));
+                if (!_api.GetCapabilities(_handle, channel, out var caps))
+                    throw Error(_api, _handle, "query channel capabilities");
+                var nominal = options.BitTiming.Classic?.Nominal ?? throw new ArgumentException("Classic CAN timing is required.");
+                var clockMHz = options.BitTiming.Classic?.clockMHz;
+                if (clockMHz.HasValue && (ulong)clockMHz.Value * 1_000_000 != caps.Clock)
+                    throw new ArgumentException("The configured CAN clock does not match the device clock.");
+                if (nominal.Segments is { } configured &&
+                    (configured.Tseg1 < caps.Tseg1Min || configured.Tseg1 > caps.Tseg1Max ||
+                     configured.Tseg2 < caps.Tseg2Min || configured.Tseg2 > caps.Tseg2Max ||
+                     configured.Sjw == 0 || configured.Sjw > caps.SjwMax || configured.Sjw > configured.Tseg2 ||
+                     configured.Brp < caps.BrpMin || configured.Brp > caps.BrpMax ||
+                     caps.BrpIncrement == 0 || configured.Brp % caps.BrpIncrement != 0))
+                    throw new ArgumentException("The configured bit timing is outside the device capabilities.");
+                var timing = nominal.Segments is { } segments
+                    ? new CandleNative.BitTiming { PropSeg = segments.Tseg1 / 2, PhaseSeg1 = segments.Tseg1 - segments.Tseg1 / 2, PhaseSeg2 = segments.Tseg2, Sjw = segments.Sjw, Brp = segments.Brp }
+                    : CandleTiming.Calculate(caps, nominal.Bitrate ?? throw new ArgumentException("A CAN bitrate is required."), nominal.SamplePointPermille ?? 875);
+                var mode = CandleNative.Mode.Normal;
+                if (options.WorkMode == ChannelWorkMode.ListenOnly)
+                    mode |= CandleNative.Mode.ListenOnly;
+                if (options.TxRetryPolicy == TxRetryPolicy.NoRetry)
+                    mode |= CandleNative.Mode.OneShot;
+                if (options.AllowErrorInfo)
+                    mode |= CandleNative.Mode.BusErrorReporting;
+                var availableFeatures = CanFeature.CanClassic | CanFeature.Echo |
+                    ((caps.Feature & (uint)CandleNative.Mode.ListenOnly) != 0 ? CanFeature.ListenOnly : 0) |
+                    ((caps.Feature & (uint)CandleNative.Mode.OneShot) != 0 ? CanFeature.TxRetryPolicy : 0) |
+                    ((caps.Feature & (uint)CandleNative.Mode.BusErrorReporting) != 0 ? CanFeature.ErrorFrame : 0);
+                if (options.WorkMode == ChannelWorkMode.ListenOnly && (availableFeatures & CanFeature.ListenOnly) == 0)
+                    throw new CanFeatureNotSupportedException(CanFeature.ListenOnly, availableFeatures);
+                if (options.TxRetryPolicy == TxRetryPolicy.NoRetry && (availableFeatures & CanFeature.TxRetryPolicy) == 0)
+                    throw new CanFeatureNotSupportedException(CanFeature.TxRetryPolicy, availableFeatures);
+                if (options.AllowErrorInfo && (availableFeatures & CanFeature.ErrorFrame) == 0)
+                    throw new CanFeatureNotSupportedException(CanFeature.ErrorFrame, availableFeatures);
+                if ((caps.Feature & (uint)CandleNative.Mode.HardwareTimestamp) != 0)
+                    mode |= CandleNative.Mode.HardwareTimestamp;
+                if (!_api.SetTiming(_handle, channel, ref timing))
+                    throw Error(_api, _handle, "set bit timing");
+                if (!_api.Start(_handle, channel, mode))
+                    throw Error(_api, _handle, "start channel");
+                _channels.Add(channel, bus);
+                Monitor.PulseAll(_gate);
+                options.Features = availableFeatures;
+                options.Capabilities = new Capability(options.Features);
+            }
         }
     }
 
     internal void Stop(byte channel, CandlelightBus bus)
     {
-        lock (_gate)
+        lock (_sendGate)
         {
-            if (_channels.TryGetValue(channel, out var current) && ReferenceEquals(current, bus))
+            lock (_gate)
             {
-                _channels.Remove(channel);
-                if (!_api.Stop(_handle, channel))
-                    throw Error(_api, _handle, "stop channel");
+                if (_channels.TryGetValue(channel, out var current) && ReferenceEquals(current, bus))
+                {
+                    _channels.Remove(channel);
+                    if (!_api.Stop(_handle, channel))
+                        throw Error(_api, _handle, "stop channel");
+                }
             }
         }
     }
 
     internal void Send(byte channel, CandlelightBus bus, ref CandleNative.Frame frame)
     {
-        lock (_gate)
+        lock (_sendGate)
         {
-            ThrowIfUnavailable();
-            if (!_channels.TryGetValue(channel, out var current) || !ReferenceEquals(current, bus))
-                throw new ObjectDisposedException(nameof(CandlelightBus));
+            lock (_gate)
+            {
+                ThrowIfUnavailable();
+                if (!_channels.TryGetValue(channel, out var current) || !ReferenceEquals(current, bus))
+                    throw new ObjectDisposedException(nameof(CandlelightBus));
+            }
             if (!_api.Send(_handle, channel, ref frame))
                 throw Error(_api, _handle, "send frame");
         }
