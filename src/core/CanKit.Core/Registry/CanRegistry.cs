@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
+#if !NET5_0_OR_GREATER
 using System.Reflection;
+#endif
 using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
@@ -213,65 +214,65 @@ public partial class CanRegistry
 
     internal static CanRegistry? Instance;
 
-    internal CanRegistry(params Assembly[] assembliesToScan)
+    internal CanRegistry()
     {
         Instance = this;
-        var assemblies = assembliesToScan.Length == 0 ? [Assembly.GetExecutingAssembly()] : assembliesToScan;
-        ExecuteRegistrationPipeline(assemblies);
     }
 
-    private static Assembly Entry()
-    {
-
-        var entry = Assembly.GetEntryAssembly();
-        if (entry != null) return entry;
-
-        var withEntry = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(a => a.EntryPoint != null);
-        if (withEntry != null) return withEntry;
-
-        return Assembly.GetExecutingAssembly();
-    }
     private static CanRegistry BuildRegistry()
     {
-        try
-        {
-            var genType = Entry().GetType("CanKit.Core.Internal.AdapterPreloadList", false);
+#if !NET5_0_OR_GREATER
+        TryInvokeGeneratedRegistrations();
+#endif
+        var snapshot = CanRegistryBootstrap.Freeze();
+        if (snapshot.Adapters.Length == 0)
+            throw new InvalidOperationException(
+                "No CanKit adapters have been registered. Call each adapter's CanKitRegistration.Register() " +
+                "before first using CanBus or CanRegistry, or check that the adapter's NuGet buildTransitive assets are included.");
 
-            if (genType?
-                    .GetField("Assemblies", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?
-                    .GetValue(null) is string[] names)
-            {
-                foreach (var n in names.Where(s => !string.IsNullOrWhiteSpace(s)))
-                {
-                    try { SafeLoad(new AssemblyName(n)); }
-                    catch { /* ignore one-off load errors */ }
-                }
-            }
-        }
-        catch { /* ignore any preload reflection errors */ }
-        var asms = AppDomain.CurrentDomain.GetAssemblies()
-            .Where(a => !a.IsDynamic)
-            .ToArray();
-
-        var reg = new CanRegistry(asms);
-
-        return reg;
+        var registry = new CanRegistry();
+        registry.ExecuteRegistrationPipeline(snapshot);
+        return registry;
     }
 
-    private static void SafeLoad(AssemblyName path)
+#if !NET5_0_OR_GREATER
+    private static void TryInvokeGeneratedRegistrations()
+    {
+        var visited = new HashSet<Assembly>();
+        var entry = Assembly.GetEntryAssembly();
+        if (entry is not null && visited.Add(entry))
+        {
+            TryInvokeGeneratedRegistrations(entry);
+        }
+
+        foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (assembly.IsDynamic || !visited.Add(assembly)) continue;
+            TryInvokeGeneratedRegistrations(assembly);
+        }
+    }
+
+    private static void TryInvokeGeneratedRegistrations(Assembly assembly)
     {
         try
         {
-#if NET5_0_OR_GREATER
-            var asm = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyName(path);
-#else
-            var asm = Assembly.Load(path); // .NET Framework
-#endif
-
+            var generatedType = assembly.GetType("CanKit.Core.Internal.CanKitRegistrations", throwOnError: false);
+            var registerAll = generatedType?.GetMethod(
+                "RegisterAll",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                binder: null,
+                types: Type.EmptyTypes,
+                modifiers: null);
+            registerAll?.Invoke(null, null);
         }
-        catch {/* ignore any preload reflection errors */ }
+        catch (Exception ex)
+        {
+            CanKitLogger.LogWarning(
+                $"Failed to invoke generated CanKit registrations in '{assembly.GetName().Name}'.",
+                ex);
+        }
     }
+#endif
 }
 
 public partial class CanRegistry
