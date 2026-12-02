@@ -20,7 +20,9 @@ Dotnet add package CanKit.Adapter.ZLG
 Dotnet add package CanKit.Adapter.Virtual
 ```
 
-> CanKit.Core 会通过构建期自动生成的提示列表预加载并发现适配器程序集，无需手动注册。
+> CanKit.Core 根据 NuGet 引用生成适配器注册调用，裁剪器和 NativeAOT 编译器可以据此追踪适配器。以 .NET 5 或更高版本为目标的项目通过模块初始化器执行注册。在 .NET Framework 上，首次访问注册表时完成注册。
+
+> 如果 CanKit 的 MSBuild targets 不会在你的项目中运行，请在首次使用 `CanBus` 或 `CanRegistry` 前调用每个 Adapter 的 `CanKitRegistration.Register()`。直接引用 Adapter DLL 或项目（`ProjectReference`）、使用 `packages.config`、或使用 C# 以外的语言时都属于这种情况。把 MSBuild 属性 `CanKitAutoRegister` 设为 `false` 关闭生成的注册代码时也一样。
 
 ## 2）安装驱动/本机运行库
 
