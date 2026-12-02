@@ -12,6 +12,7 @@ namespace CanKit.Adapter.Candlelight;
 
 public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurator>
 {
+    private const uint ReadTimeoutMilliseconds = 2;
     private readonly object _gate = new();
     private readonly Dictionary<byte, CandlelightBus> _channels = new();
     private readonly IntPtr _handle;
@@ -227,14 +228,13 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 {
                     while (!_stopping && _channels.Count == 0) Monitor.Wait(_gate);
                     if (_stopping) return;
-                    received = _api.Read(_handle, out frame, 0);
+                    received = _api.Read(_handle, out frame, ReadTimeoutMilliseconds);
                     if (received)
                         _channels.TryGetValue(frame.Channel, out destination);
                     else if (_api.LastError(_handle) != CandleNative.ReadTimeout)
                         throw Error(_api, _handle, "read frame");
                 }
                 destination?.Enqueue(frame);
-                if (!received) Thread.Sleep(1);
             }
         }
         catch (Exception ex)
