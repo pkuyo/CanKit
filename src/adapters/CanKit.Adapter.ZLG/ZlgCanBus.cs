@@ -47,6 +47,8 @@ namespace CanKit.Adapter.ZLG
 
         private bool _isDisposed;
 
+        private bool _txRejectLogged;
+
         private IDisposable? _owner;
 
         private CancellationTokenSource? _pollCts;
@@ -134,7 +136,10 @@ namespace CanKit.Adapter.ZLG
                     config.config.can.acc_code = accCode;
                     config.config.can.acc_mask = accMask;
                     config.config.can.filter = filterIdType;
-                    config.config.can.mode = (byte)options.WorkMode;
+                    // The USBCAN-xE-U family only defines 0 (normal) and 1 (listen-only) here.
+                    config.config.can.mode = IsXeUFamily
+                        ? (options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0)
+                        : (byte)options.WorkMode;
                 }
                 else
                 {
@@ -154,11 +159,16 @@ namespace CanKit.Adapter.ZLG
                 ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
                 CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
 
-                try
+                // The documented USBCAN-xE-U sequence goes straight from ZCAN_InitCAN to
+                // ZCAN_StartCAN, so the channel is not reset in between on those devices.
+                if (!IsXeUFamily)
                 {
-                    Reset();
+                    try
+                    {
+                        Reset();
+                    }
+                    catch { /*ignore*/ }
                 }
-                catch { /*ignore*/ }
 
                 ApplyConfigAfterInit(options);
 
@@ -187,6 +197,45 @@ namespace CanKit.Adapter.ZLG
         }
 
         public BusNativeHandle NativeHandle { get; }
+
+        // PCI-50x0-U and USBCAN-xE-U share one property table in the ZLG manual (section 3.3.4):
+        // baud_rate before ZCAN_InitCAN, filters after it, clear_auto_send after ZCAN_StartCAN.
+        // They have no work_mode or initenal_resistance property.
+        private bool IsXeUFamily =>
+            _deviceType == ZlgDeviceKind.ZCAN_PCI5010U ||
+            _deviceType == ZlgDeviceKind.ZCAN_PCI5020U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_2E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_4E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_8E_U;
+
+        // Sets a property whose rejection is not fatal and records the rejection for diagnosis.
+        private void SetOptionalValue(string name, string value)
+        {
+            var status = ZLGCAN.ZCAN_SetValue(_devicePtr, Options.ChannelIndex + "/" + name, value);
+            if (status != ZlgErr.StatusOk)
+            {
+                CanKitLogger.LogDebug($"ZLG: optional property '{name}'={value} was not applied (status {status}).");
+            }
+        }
+
+        // Logs the first rejected transmit of a streak so a channel that opens but cannot send
+        // is visible in the debug log without flooding it.
+        private int TraceTransmit(int accepted, bool hadFrames)
+        {
+            if (accepted > 0)
+            {
+                _txRejectLogged = false;
+            }
+            else if (hadFrames && !_txRejectLogged)
+            {
+                _txRejectLogged = true;
+                CanKitLogger.LogDebug(
+                    $"ZLG: transmit accepted no frames on channel {Options.ChannelIndex} " +
+                    $"(DeviceType={_deviceType}, WorkMode={Options.WorkMode}, Protocol={Options.ProtocolMode}).");
+            }
+            return accepted;
+        }
 
         private void TryClearAutoSend(int channelIndex)
         {
@@ -222,13 +271,14 @@ namespace CanKit.Adapter.ZLG
         public int Transmit(IEnumerable<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            return _transceiver.Transmit(this, frames);
+            var hadFrames = frames is not ICollection<CanFrame> { Count: 0 };
+            return TraceTransmit(_transceiver.Transmit(this, frames), hadFrames);
         }
 
         public int Transmit(ReadOnlySpan<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            return _transceiver.Transmit(this, frames);
+            return TraceTransmit(_transceiver.Transmit(this, frames), frames.Length > 0);
         }
 
         public int Transmit(CanFrame[] frames, int _ = 0)
@@ -238,7 +288,7 @@ namespace CanKit.Adapter.ZLG
             => Transmit(frames.AsSpan());
 
         public int Transmit(in CanFrame frame)
-            => _transceiver.Transmit(this, frame);
+            => TraceTransmit(_transceiver.Transmit(this, frame), true);
 
         public IPeriodicTx TransmitPeriodic(CanFrame frame, PeriodicTxOptions options)
         {
@@ -518,15 +568,11 @@ namespace CanKit.Adapter.ZLG
                 ApplyBitRate(zlgOption);
             }
 
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/work_mode",
-                ((int)zlgOption.WorkMode).ToString());
-
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/initenal_resistance",
-                Options.InternalResistance ? "1" : "0");
+            if (!IsXeUFamily)
+            {
+                SetOptionalValue("work_mode", ((int)zlgOption.WorkMode).ToString());
+                SetOptionalValue("initenal_resistance", Options.InternalResistance ? "1" : "0");
+            }
 
             if ((Options.Features & CanFeature.TxRetryPolicy) != 0)
             {
@@ -541,10 +587,10 @@ namespace CanKit.Adapter.ZLG
         public void ApplyConfigAfterInit(ICanOptions options)
         {
             var zlgOption = (ZlgBusOptions)options;
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/initenal_resistance",
-                Options.InternalResistance ? "1" : "0");
+            if (!IsXeUFamily)
+            {
+                SetOptionalValue("initenal_resistance", Options.InternalResistance ? "1" : "0");
+            }
             if (zlgOption.Filter.FilterRules.Count > 0)
             {
                 if (zlgOption.Filter.FilterRules[0] is FilterRule.Mask mask
