@@ -25,11 +25,11 @@ internal static class CanSubEndpoint
         if (parts.Length == 0)
             throw new ArgumentException($"Missing CANsub address in endpoint '{ep.Original}'.");
         var channel = 1;
-        if (parts.Length > 1 && (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out channel) || channel < 1))
+        if (parts.Length > 1 && (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out channel) || channel is < 1 or > 4))
             throw new ArgumentException($"Invalid CANsub channel '{parts[1]}' in endpoint '{ep.Original}'.");
         var port = 443;
         if (ep.Query.TryGetValue("port", out var portText) &&
-            !int.TryParse(portText, NumberStyles.Integer, CultureInfo.InvariantCulture, out port))
+            (!int.TryParse(portText, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port is < 1 or > 65535))
             throw new ArgumentException($"Invalid port '{portText}' in endpoint '{ep.Original}'.");
 
         var provider = CanRegistry.Registry.Resolve(CanSubDeviceType.CANsub);

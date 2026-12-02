@@ -93,6 +93,26 @@ public class CanSubAdapterTests
     }
 
     [Fact]
+    public void Id_List_Must_Be_A_Plain_Array()
+    {
+        CanSubConnection.JsonIntArray("[0,64]").Should().Equal(0, 64);
+        CanSubConnection.JsonIntArray("[]").Should().BeEmpty();
+        var objects = () => CanSubConnection.JsonIntArray("[{\"id\":1,\"f1\":291}]").ToList();
+        objects.Should().Throw<FormatException>();
+    }
+
+    [Theory]
+    [InlineData("cansub://192.168.1.10/0")]
+    [InlineData("cansub://192.168.1.10/5")]
+    [InlineData("cansub://192.168.1.10/1?port=0")]
+    [InlineData("cansub://192.168.1.10/1?port=65536")]
+    public void Endpoint_Rejects_Channel_And_Port_Out_Of_Range(string endpoint)
+    {
+        var open = () => CanBus.Open(endpoint);
+        open.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
     public void Endpoint_Is_Registered()
     {
         CanBus.QueryCapabilities("cansub://192.168.1.10/2").Features

@@ -232,7 +232,9 @@ internal sealed class CanSubConnection : IDisposable
     }
 
     internal static IEnumerable<long> JsonIntArray(string json) =>
-        Regex.Matches(json, "\\d+").Cast<Match>().Select(m => long.Parse(m.Value, CultureInfo.InvariantCulture));
+        Regex.IsMatch(json, "^\\s*\\[[\\d,\\s]*\\]\\s*$")
+            ? Regex.Matches(json, "\\d+").Cast<Match>().Select(m => long.Parse(m.Value, CultureInfo.InvariantCulture))
+            : throw new FormatException($"Expected a JSON array of IDs, got: {json}");
 
 #if !NETCOREAPP2_1_OR_GREATER
     /// <summary>

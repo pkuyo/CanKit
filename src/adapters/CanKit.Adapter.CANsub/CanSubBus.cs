@@ -170,7 +170,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         var batched = 0;
         foreach (var frame in frames)
         {
-            if (frame.FrameKind == CanFrameType.CanFd && Options.ProtocolMode != CanProtocolMode.CanFd) continue;
+            if (frame.FrameKind == CanFrameType.CanFd && Options.ProtocolMode != CanProtocolMode.CanFd)
+                throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
             CanSubProtocol.AppendFrame(payload, frame);
             batched++;
             if (payload.Count >= CanSubProtocol.MaxBatchSize)
@@ -313,6 +314,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         }
     }
 
+    /// <summary>Controller state. Reads the channel status from the device (blocking HTTPS request, up to 3 s).</summary>
     public BusState BusState => CanSubConnection.JsonString(ChannelStatus(), "state") switch
     {
         "error_active" => BusState.ErrActive,
@@ -323,6 +325,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         _ => BusState.Unknown
     };
 
+    /// <summary>Error counters. Reads the channel status from the device (blocking HTTPS request, up to 3 s).</summary>
     public CanErrorCounters ErrorCounters()
     {
         var status = ChannelStatus();
@@ -333,7 +336,10 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         };
     }
 
-    /// <summary>Bus load in percent, as reported by the device.</summary>
+    /// <summary>
+    /// Bus load in whole percent (0-100), as reported by the device. Reads the channel status from the device
+    /// (blocking HTTPS request, up to 3 s).
+    /// </summary>
     public float BusUsage() => CanSubConnection.JsonNumber(ChannelStatus(), "bus_load") ?? 0;
 
     public CanSubBusRtConfigurator Options { get; }
@@ -426,6 +432,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     /// <summary>
     /// Closes the channel: the device transmits the frames it has queued and confirms. If that takes longer than
     /// three seconds, the device is asked to discard them.
+    /// Do not call it from a <see cref="FrameObserved"/> or <see cref="FrameReceived"/> handler: it waits for the
+    /// receive loop that runs the handler, which stalls the close by up to two such timeouts.
     /// </summary>
     public void Dispose()
     {
