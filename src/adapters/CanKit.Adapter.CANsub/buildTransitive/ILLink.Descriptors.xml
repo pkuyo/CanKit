@@ -1,4 +1,0 @@
-<linker>
-  <!-- Keep the CANsub adapter assembly; its types are found through reflection. -->
-  <assembly fullname="CanKit.Adapter.CANsub" preserve="all" />
-</linker>
