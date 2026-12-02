@@ -67,7 +67,8 @@ internal sealed class CanSubConnection : IDisposable
             ConnectTimeout = NetTimeout,
             ConnectCallback = async (context, token) =>
             {
-                address ??= (await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token).ConfigureAwait(false))
+                address ??= (await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, AddressFamily.InterNetwork, token)
+                    .ConfigureAwait(false))
                     .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
                     ?? throw new InvalidOperationException($"No IPv4 address for {context.DnsEndPoint.Host}.");
                 var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
