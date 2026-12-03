@@ -176,8 +176,12 @@ namespace CanKit.Adapter.ZLG
 
                 // Drop periodic send tables left over from an earlier session. This runs after
                 // ZCAN_StartCAN because setting the property before ZCAN_InitCAN makes the start
-                // fail on classic devices such as USBCAN-2E-U.
-                TryClearAutoSend(options.ChannelIndex);
+                // fail on classic devices. It is skipped for USBCAN-xE-U: on a USBCAN-2E-U the
+                // channel neither sent nor received after this call, even when placed after the start.
+                if (!IsXeUFamily)
+                {
+                    TryClearAutoSend(options.ChannelIndex);
+                }
                 _transceiver = transceiver;
                 CanKitLogger.LogDebug("ZLG: Initial options applied.");
             }
@@ -370,7 +374,13 @@ namespace CanKit.Adapter.ZLG
                 try
                 {
                     StopReceiveLoop();
-                    Reset();
+                    // Reset() cannot be used here: the bus is already marked as disposed, so it
+                    // would throw before reaching the driver and the channel would stay on the bus.
+                    var status = ZLGCAN.ZCAN_ResetCAN(_handle);
+                    if (status != ZlgErr.StatusOk)
+                    {
+                        CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {status}).");
+                    }
                 }
                 catch (CanKitException ex)
                 {
