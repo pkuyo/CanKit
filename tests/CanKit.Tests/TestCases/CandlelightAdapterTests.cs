@@ -171,6 +171,44 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         invalid.Should().Throw<FormatException>();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Endpoint_Open_Wraps_Candle_Library_Load_Failures(bool wrongBitness)
+    {
+        Exception loadFailure = wrongBitness
+            ? new BadImageFormatException("Candle.dll has the wrong bitness.")
+            : new DllNotFoundException("Candle.dll");
+        var api = new FakeCandleApi { ScanException = loadFailure };
+
+        Action open = () => CandlelightEndpoint.Open(CanEndpoint.Parse("candlelight://0/0"), null,
+            index => CandlelightEndpoint.ResolveDevicePath(index, api));
+
+        var exception = open.Should().Throw<CandlelightCanException>().Which;
+        exception.ErrorCode.Should().Be(CanKitErrorCode.NativeLibraryNotFound);
+        exception.Operation.Should().Be("Open");
+        exception.InnerException.Should().BeSameAs(loadFailure);
+        exception.Message.Should().Contain("Candle.dll");
+        exception.Message.Should().Contain("Candlelight USB-CAN driver");
+        if (wrongBitness) exception.Message.Should().Contain("invalid or does not match");
+    }
+
+    [Fact]
+    public void Endpoint_Open_Does_Not_Rewrap_Other_Failures()
+    {
+        var api = new FakeCandleApi();
+        var endpoint = CanEndpoint.Parse("candlelight://0/0");
+        Action open = () => CandlelightEndpoint.Open(endpoint, null,
+            index => CandlelightEndpoint.ResolveDevicePath(index, api));
+        var otherFailure = new InvalidOperationException("scan failed");
+        api.ScanException = otherFailure;
+        open.Should().Throw<InvalidOperationException>().Which.Should().BeSameAs(otherFailure);
+
+        var wrapped = CandlelightCanException.NativeLibraryNotFound("Open", new DllNotFoundException("Candle.dll"));
+        api.ScanException = wrapped;
+        open.Should().Throw<CandlelightCanException>().Which.Should().BeSameAs(wrapped);
+    }
+
     [Fact]
     public async Task Shared_Device_Routes_Channels_And_Closes_Only_After_Last_Lease()
     {
