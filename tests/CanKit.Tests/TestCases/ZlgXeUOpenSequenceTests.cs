@@ -79,6 +79,31 @@ public class ZlgXeUOpenSequenceTests
     }
 
     [Fact]
+    public void Periodic_Transmit_Created_Through_The_Public_Constructor_Is_Owned_By_The_Bus()
+    {
+        var bus = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);
+        var channel = bus.Handle.DangerousGetHandle();
+        var options = new PeriodicTxOptions(TimeSpan.FromMilliseconds(100));
+
+        var direct = new CanKit.Adapter.ZLG.Utils.ZlgPeriodicTx(
+            bus, CanFrame.Classic(0x321, new byte[] { 1 }), options);
+        var update = () => direct.Update(period: TimeSpan.FromMilliseconds(200));
+        update.Should().NotThrow();
+
+        // Stopping releases its index, so the next transmit can take slot 0 again.
+        direct.Dispose();
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeFalse();
+        var second = new CanKit.Adapter.ZLG.Utils.ZlgPeriodicTx(
+            bus, CanFrame.Classic(0x322, new byte[] { 2 }), options);
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeTrue();
+
+        // Closing the bus must also stop a directly constructed transmit.
+        bus.Dispose();
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeFalse();
+        second.Dispose();
+    }
+
+    [Fact]
     public void Disposing_A_Bus_Stops_Periodic_Transmit_Before_Reopening_The_Channel()
     {
         var first = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);

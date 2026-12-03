@@ -43,29 +43,36 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
         RepeatCount = options.Repeat;
         _remaining = options.Repeat;
 
-        // Unique index (best effort, ushort range)
-        _index = (ushort)bus.GetAutoSendIndex();
-        try
+        // Creation runs under the bus's periodic gate and registers the transmit with the bus,
+        // whether it comes from ZlgCanBus.TransmitPeriodic or from this public constructor.
+        // Otherwise Update, Stop and the cleanup in ZlgCanBus.Dispose would not know about it.
+        lock (bus.PeriodicGate)
         {
-            // Fire once immediately if requested
-            if (options.FireImmediately)
+            // Unique index (best effort, ushort range)
+            _index = (ushort)bus.GetAutoSendIndex();
+            try
             {
-                try
+                // Fire once immediately if requested
+                if (options.FireImmediately)
                 {
-                    _ = _bus.Transmit(new[] { frame }.AsSpan(), 0);
+                    try
+                    {
+                        _ = _bus.Transmit(new[] { frame }.AsSpan(), 0);
+                    }
+                    catch { }
                 }
-                catch { }
-            }
 
-            // Program device auto transmit; repeat is managed by software monitor if finite
-            ApplyHardware(true, _frame, Period);
-        }
-        catch
-        {
-            // A constructor that throws is never Disposed by the caller: return the
-            // auto-send slot already taken so failed attempts cannot exhaust the pool.
-            try { _bus.FreeAutoSendIndex(_index); } catch { /* ignored */ }
-            throw;
+                // Program device auto transmit; repeat is managed by software monitor if finite
+                ApplyHardware(true, _frame, Period);
+                bus.RegisterPeriodicWhileLocked(this);
+            }
+            catch
+            {
+                // A constructor that throws is never Disposed by the caller: return the
+                // auto-send slot already taken so failed attempts cannot exhaust the pool.
+                try { _bus.FreeAutoSendIndex(_index); } catch { /* ignored */ }
+                throw;
+            }
         }
     }
 

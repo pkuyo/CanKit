@@ -393,9 +393,8 @@ namespace CanKit.Adapter.ZLG
                     ThrowIfDisposed();
                     if (GetAutoSendIndex(false) < MaxFilterCount)
                     {
-                        var periodic = new ZlgPeriodicTx(this, frame, options);
-                        _periodicTransmits.Add(periodic);
-                        return periodic;
+                        // The constructor registers the transmit with this bus.
+                        return new ZlgPeriodicTx(this, frame, options);
                     }
                     if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) == 0)
                     {
@@ -1010,6 +1009,16 @@ namespace CanKit.Adapter.ZLG
                 yield return item;
             }
 
+        }
+
+        // Guards creation, update, stop and bus disposal of hardware periodic transmits.
+        internal object PeriodicGate => _autoSendGate;
+
+        // Caller holds PeriodicGate.
+        internal void RegisterPeriodicWhileLocked(ZlgPeriodicTx periodic)
+        {
+            ThrowIfDisposed();
+            _periodicTransmits.Add(periodic);
         }
 
         internal int GetAutoSendIndex(bool add = true)
