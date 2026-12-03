@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Abstractions.SPI.Common;
@@ -116,6 +117,107 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
 
         (await Task.WhenAny(direction.Task, Task.Delay(3000))).Should().Be(direction.Task);
         (await direction.Task).Should().Be(expectedDirection);
+    }
+
+    [Fact]
+    public async Task Device_Overflow_Is_Reported_Without_Changing_Frame_Delivery()
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = new CandlelightBus(device,
+            new CandlelightBusOptions(provider) { AllowErrorInfo = true }, new CandlelightTransceiver());
+        var overflow = new TaskCompletionSource<ICanErrorInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.ErrorFrameReceived += (_, info) => overflow.TrySetResult(info);
+        var frame = Frame(0, 0x123);
+        frame.Flags = CandleNative.OverflowFlag | 0x80;
+        api.Push(frame);
+
+        (await Task.WhenAny(overflow.Task, Task.Delay(3000))).Should().Be(overflow.Task);
+        var info = await overflow.Task;
+        info.Type.Should().Be(FrameErrorType.Controller);
+        info.ControllerStatus.Should().Be(CanControllerStatus.RxOverflow);
+        info.Direction.Should().Be(FrameDirection.Rx);
+        info.Frame.Should().BeNull();
+        var received = await bus.ReceiveAsync(1, 3000);
+        received.Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x123);
+        received[0].CanFrame.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false, 0x01)]
+    [InlineData(true, 0x80)]
+    public async Task Overflow_Requires_Error_Reporting_And_The_Overflow_Flag(bool allowErrorInfo, byte flags)
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = new CandlelightBus(device,
+            new CandlelightBusOptions(provider) { AllowErrorInfo = allowErrorInfo }, new CandlelightTransceiver());
+        var errors = 0;
+        bus.ErrorFrameReceived += (_, _) => Interlocked.Increment(ref errors);
+        var frame = Frame(0, 0x123);
+        frame.Flags = flags;
+        api.Push(frame);
+
+        var received = await bus.ReceiveAsync(1, 3000);
+        received.Should().ContainSingle();
+        received[0].CanFrame.Dispose();
+        Volatile.Read(ref errors).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Device_Overflow_On_Suppressed_Echo_Is_Reported()
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = new CandlelightBus(device,
+            new CandlelightBusOptions(provider) { AllowErrorInfo = true }, new CandlelightTransceiver());
+        var overflow = new TaskCompletionSource<ICanErrorInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.ErrorFrameReceived += (_, info) => overflow.TrySetResult(info);
+        var frame = Frame(0, 0x123);
+        frame.EchoId = 0;
+        frame.Flags = CandleNative.OverflowFlag;
+        api.Push(frame);
+
+        (await Task.WhenAny(overflow.Task, Task.Delay(3000))).Should().Be(overflow.Task);
+        (await overflow.Task).ControllerStatus.Should().Be(CanControllerStatus.RxOverflow);
+        (await bus.ReceiveAsync(1, 50)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Overflow_Survives_Eviction_And_Clearing_The_Staging_Queue()
+    {
+        var api = new FakeCandleApi();
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = new CandlelightBus(device,
+            new CandlelightBusOptions(provider) { AllowErrorInfo = true, AsyncBufferCapacity = 1 }, new CandlelightTransceiver());
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var overflow = new TaskCompletionSource<ICanErrorInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.FrameReceived += (_, _) => { entered.Set(); release.Wait(TimeSpan.FromSeconds(5)); };
+        bus.ErrorFrameReceived += (_, info) => overflow.TrySetResult(info);
+
+        try
+        {
+            bus.Enqueue(Frame(0, 1));
+            entered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+            var flagged = Frame(0, 2);
+            flagged.Flags = CandleNative.OverflowFlag;
+            bus.Enqueue(flagged);
+            bus.Enqueue(Frame(0, 3));
+            bus.ClearBuffer();
+            release.Set();
+
+            (await Task.WhenAny(overflow.Task, Task.Delay(3000))).Should().Be(overflow.Task);
+            var info = await overflow.Task;
+            info.Type.Should().Be(FrameErrorType.Controller);
+            info.ControllerStatus.Should().Be(CanControllerStatus.RxOverflow);
+            info.Direction.Should().Be(FrameDirection.Rx);
+        }
+        finally { release.Set(); }
     }
 
     [Fact]
@@ -422,7 +524,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         var api = new FakeCandleApi();
         var provider = new CandlelightProvider();
         using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        using var bus = new CandlelightBus(device, new CandlelightBusOptions(provider) { AsyncBufferCapacity = 2 }, new CandlelightTransceiver());
+        using var bus = new CandlelightBus(device, new CandlelightBusOptions(provider) { AsyncBufferCapacity = 2, AllowErrorInfo = true }, new CandlelightTransceiver());
         using var other = NewBus(device, provider, 1);
         using var firstEntered = new ManualResetEventSlim();
         using var releaseFirst = new ManualResetEventSlim();
@@ -430,6 +532,8 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         using var releaseLast = new ManualResetEventSlim();
         var delivered = new ConcurrentQueue<int>();
         var fourth = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overflow = new TaskCompletionSource<ICanErrorInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.ErrorFrameReceived += (_, info) => overflow.TrySetResult(info);
         bus.FrameReceived += (_, data) =>
         {
             var id = data.CanFrame.ID;
@@ -453,6 +557,8 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
 
             releaseFirst.Set();
             (await Task.WhenAny(fourth.Task, Task.Delay(3000))).Should().Be(fourth.Task);
+            (await Task.WhenAny(overflow.Task, Task.Delay(3000))).Should().Be(overflow.Task);
+            (await overflow.Task).ControllerStatus.Should().Be(CanControllerStatus.RxOverflow);
             api.Push(Frame(0, 5));
             lastEntered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
             delivered.Should().Equal(1, 3, 4, 5);
