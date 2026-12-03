@@ -460,7 +460,28 @@ namespace CanKit.Adapter.ZLG
                 {
                     CanKitLogger.LogWarning("Failed to stop the receive loop during dispose.", ex);
                 }
+            }
+            finally
+            {
+                // Everything below must run even if stopping the loop or a log handler threw:
+                // otherwise the channel would stay on the bus and its slot would never be freed.
+                try
+                {
+                    ReleaseChannel();
+                }
+                finally
+                {
+                    try { _owner?.Dispose(); } catch { /*Ignored*/ }
+                    _owner = null;
+                }
+            }
+        }
 
+        private void ReleaseChannel()
+        {
+            uint? failedStatus = null;
+            try
+            {
                 // Reset() cannot be used here: the bus is already marked as disposed, so it would
                 // throw before reaching the driver and the channel would stay on the bus. A reset
                 // channel needs ZCAN_StartCAN again, so it is left alone while another bus still
@@ -470,20 +491,19 @@ namespace CanKit.Adapter.ZLG
                     if (--_channel.Users == 0)
                     {
                         var status = ZLGCAN.ZCAN_ResetCAN(_handle);
-                        if (status != ZlgErr.StatusOk)
-                        {
-                            CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {status}).");
-                        }
+                        if (status != ZlgErr.StatusOk) failedStatus = status;
                     }
                 }
-                _channel.Release();
             }
             finally
             {
-                try { _owner?.Dispose(); } catch { /*Ignored*/ }
-                _owner = null;
+                _channel.Release();
             }
 
+            if (failedStatus is not null)
+            {
+                CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {failedStatus}).");
+            }
         }
 
         public ZlgBusRtConfigurator Options { get; }

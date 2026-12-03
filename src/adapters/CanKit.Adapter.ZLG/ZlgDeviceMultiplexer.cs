@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
@@ -25,39 +24,27 @@ internal static class ZlgDeviceMultiplexer
     public static (ICanDevice device, IDisposable lease) Acquire(DeviceType dt, uint index, Func<ICanDevice> createAndOpen)
     {
         var key = Key(dt, index);
-        while (true)
+        // Opening and closing one device is serialized: two first opens would otherwise both
+        // open it natively and the loser would close the handle the winner keeps using.
+        lock (Gate(key))
         {
             if (_map.TryGetValue(key, out var existing))
             {
-                // A count of zero means the last lease is closing the device right now. Joining
-                // it would hand out a closed device, so wait until the entry is gone and reopen.
-                var count = Volatile.Read(ref existing.RefCount);
-                if (count <= 0)
-                {
-                    Thread.Sleep(1);
-                    continue;
-                }
-                if (Interlocked.CompareExchange(ref existing.RefCount, count + 1, count) != count)
-                    continue;
+                existing.RefCount++;
                 return (existing.Device, new DeviceLease(key, existing));
             }
 
-            var dev = createAndOpen();
-            var entry = new Entry(dev);
-            if (_map.TryAdd(key, entry))
-            {
-                return (entry.Device, new DeviceLease(key, entry));
-            }
-            try
-            {
-                dev.Dispose(); //已经在另一线程创建相同的Device，销毁现有
-            }
-            catch
-            {
-                // 忽略
-            }
+            var entry = new Entry(createAndOpen());
+            _map[key] = entry;
+            return (entry.Device, new DeviceLease(key, entry));
         }
     }
+
+    // One lock per device key. The set of keys is bounded by device type and index, so the
+    // gates are kept for the lifetime of the process.
+    private static readonly ConcurrentDictionary<string, object> _gates = new(StringComparer.OrdinalIgnoreCase);
+
+    private static object Gate(string key) => _gates.GetOrAdd(key, static _ => new object());
 
     private sealed class Entry
     {
@@ -83,12 +70,14 @@ internal static class ZlgDeviceMultiplexer
         {
             var e = Interlocked.Exchange(ref _entry, null);
             if (e == null) return;
-            var c = Interlocked.Decrement(ref e.RefCount);
-            if (c > 0) return;
-            // Close the device before removing the entry: while the entry is still present, a
-            // concurrent Acquire waits instead of opening the same device a second time.
-            try { e.Device.Dispose(); } catch { }
-            ((ICollection<KeyValuePair<string, Entry>>)_map).Remove(new KeyValuePair<string, Entry>(_key, e));
+            lock (Gate(_key))
+            {
+                if (--e.RefCount > 0) return;
+                // Close the device before the entry disappears, still under the device lock, so
+                // a concurrent Acquire reopens it only after it is fully closed.
+                try { e.Device.Dispose(); } catch { }
+                _map.TryRemove(_key, out _);
+            }
         }
     }
 }
