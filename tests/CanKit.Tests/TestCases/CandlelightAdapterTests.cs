@@ -373,22 +373,6 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Fact]
-    public void Send_Rejects_A_Disposed_Bus_After_Channel_Is_Reopened()
-    {
-        var api = new FakeCandleApi();
-        var provider = new CandlelightProvider();
-        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        var oldBus = NewBus(device, provider, 0);
-        oldBus.Dispose();
-        using var replacementBus = NewBus(device, provider, 0);
-        var frame = CandleFrameConverter.ToNative(CanFrame.Classic(0x123), 0);
-
-        Action send = () => device.Send(0, oldBus, ref frame);
-        send.Should().Throw<ObjectDisposedException>();
-        api.Sent.Should().BeEmpty();
-    }
-
-    [Fact]
     public async Task Disposing_Device_Closes_Handle_And_Faults_Active_Bus()
     {
         var api = new FakeCandleApi();
@@ -410,25 +394,6 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         api.StopCountAtClose.Should().Be(1);
     }
 
-    [Fact]
-    public void Disposing_Device_Stops_Every_Channel_And_Closes_After_Stop_Failure()
-    {
-        var api = new FakeCandleApi { FailStopChannel = 0 };
-        var provider = new CandlelightProvider();
-        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        using var first = NewBus(device, provider, 0);
-        using var second = NewBus(device, provider, 1);
-
-        device.Dispose();
-
-        api.StopCount.Should().Be(2);
-        api.StoppedChannels.Should().BeEquivalentTo(new byte[] { 0, 1 });
-        api.StopCountAtClose.Should().Be(2);
-        api.CloseCount.Should().Be(1);
-        api.FreeDeviceCount.Should().Be(1);
-        Action startAfterClose = () => NewBus((CandlelightDevice)device, provider, 0);
-        startAfterClose.Should().Throw<ObjectDisposedException>();
-    }
 
     [Fact]
     public void Send_Rejects_A_Disposed_Bus_After_Channel_Is_Reopened()
@@ -446,27 +411,6 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         api.Sent.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Disposing_Device_Closes_Handle_And_Faults_Active_Bus()
-    {
-        var api = new FakeCandleApi();
-        var provider = new CandlelightProvider();
-        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
-        using var bus = NewBus(device, provider, 0);
-        var receive = bus.ReceiveAsync(1, -1);
-
-        device.Dispose();
-        device.Dispose();
-        api.CloseCount.Should().Be(1);
-        api.FreeDeviceCount.Should().Be(1);
-        (await Task.WhenAny(receive, Task.Delay(3000))).Should().Be(receive);
-        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await receive);
-        Action transmit = () => bus.Transmit(CanFrame.Classic(0x123));
-        transmit.Should().Throw<ObjectDisposedException>();
-        bus.Dispose();
-        api.StopCount.Should().Be(1);
-        api.StopCountAtClose.Should().Be(1);
-    }
 
     [Fact]
     public void Disposing_Device_Stops_Every_Channel_And_Closes_After_Stop_Failure()

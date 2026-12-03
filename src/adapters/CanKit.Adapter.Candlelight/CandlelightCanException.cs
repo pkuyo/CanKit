@@ -5,7 +5,7 @@ namespace CanKit.Adapter.Candlelight;
 
 public sealed class CandlelightCanException : CanNativeCallException
 {
-    public CandlelightCanException(string operation, string message, Exception innerException)
+    private CandlelightCanException(string operation, string message, Exception innerException)
         : base(operation, message, CanKitErrorCode.NativeLibraryNotFound, nativeErrorCode: null, innerException)
     {
     }

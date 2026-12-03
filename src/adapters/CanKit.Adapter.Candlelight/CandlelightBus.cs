@@ -120,7 +120,6 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
             catch (InvalidOperationException) { }
         }
     }
-    }
 
     internal void EnqueueFault(Exception ex)
     {
@@ -201,46 +200,6 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
             if (_disposed == 0) { _receive.Publish(data); return; }
         }
         frame.Dispose();
-    }
-
-    private static FrameDirection InferFrameDirection(uint errorMask, ReadOnlySpan<byte> data)
-    {
-        if ((errorMask & 0x01) != 0 || (errorMask & 0x20) != 0 || (errorMask & 0x02) != 0)
-            return FrameDirection.Tx;
-
-        if ((errorMask & 0x08) != 0 && data.Length >= 3 && (data[2] & 0x80) != 0)
-            return FrameDirection.Tx;
-
-        if ((errorMask & 0x04) != 0 && data.Length >= 2)
-        {
-            const byte rxFlags = 0x01 | 0x04 | 0x10;
-            const byte txFlags = 0x02 | 0x08 | 0x20;
-            var rx = (data[1] & rxFlags) != 0;
-            var tx = (data[1] & txFlags) != 0;
-
-            if (rx && !tx) return FrameDirection.Rx;
-            if (tx && !rx) return FrameDirection.Tx;
-        }
-
-        return FrameDirection.Unknown;
-    }
-
-    private static CanFrame CopyFrame(in CanFrame source, IBufferAllocator allocator)
-    {
-        var owner = allocator.Rent(source.Len);
-        try
-        {
-            source.Data.CopyTo(owner.Memory);
-            return CanFrame.Classic(source.ID, owner,
-                isExtendedFrame: source.IsExtendedFrame,
-                isRemoteFrame: source.IsRemoteFrame,
-                isErrorFrame: source.IsErrorFrame);
-        }
-        catch
-        {
-            owner.Dispose();
-            throw;
-        }
     }
 
     private static FrameDirection InferFrameDirection(uint errorMask, ReadOnlySpan<byte> data)
