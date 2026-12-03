@@ -7,6 +7,7 @@ using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.SPI.Common;
 using CanKit.Abstractions.SPI.Registry.Core.Endpoints;
 using CanKit.Adapter.Candlelight.Native;
+using CanKit.Core.Exceptions;
 using CanKit.Core.Registry;
 
 namespace CanKit.Adapter.Candlelight;
@@ -70,13 +71,15 @@ internal static class CandlelightEndpoint
     }
 
     private static string ResolveDevicePath(uint index)
+        => ResolveDevicePath(index, CandleApi.Instance);
+
+    internal static string ResolveDevicePath(uint index, ICandleApi api)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (ReferenceEquals(api, CandleApi.Instance) && !RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             throw new PlatformNotSupportedException("Candle.dll is supported only on Windows.");
         if (index > byte.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(index));
 
-        var api = CandleApi.Instance;
         IntPtr list = IntPtr.Zero;
         IntPtr device = IntPtr.Zero;
         try
@@ -90,6 +93,10 @@ internal static class CandlelightEndpoint
             return api.GetPath(device) is { Length: > 0 } path
                 ? path
                 : throw new InvalidOperationException($"Candle device index {index} has no stable device path.");
+        }
+        catch (Exception ex) when (NativeLibraryLoad.IsFailure(ex))
+        {
+            throw CandlelightCanException.NativeLibraryNotFound("Open", ex);
         }
         finally
         {

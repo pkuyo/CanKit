@@ -75,12 +75,16 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
             opened = true;
             _handle = device;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (NativeLibraryLoad.IsFailure(ex))
         {
             if (opened) api.Close(device);
             if (device != IntPtr.Zero) api.FreeDevice(device);
-            if (NativeLibraryLoad.IsFailure(ex))
-                throw CandlelightCanException.NativeLibraryNotFound("Open", ex);
+            throw CandlelightCanException.NativeLibraryNotFound("Open", ex);
+        }
+        catch
+        {
+            if (opened) api.Close(device);
+            if (device != IntPtr.Zero) api.FreeDevice(device);
             throw;
         }
         finally
