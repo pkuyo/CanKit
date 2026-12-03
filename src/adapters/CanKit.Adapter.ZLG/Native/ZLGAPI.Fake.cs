@@ -414,6 +414,7 @@ public static class ZLGCAN
     public static unsafe uint ZCAN_Transmit(ZlgChannelHandle channel_handle, ZCAN_Transmit_Data* pTransmit, uint len)
     {
         if (!TryGetChannel(channel_handle.DangerousGetHandle(), out var ch)) return 0;
+        if (!ch.Started) return 0; // a stopped channel accepts nothing
         var dev = ch.Dev;
         uint sent = 0;
         for (int i = 0; i < len; i++)
@@ -433,6 +434,7 @@ public static class ZLGCAN
     public static unsafe uint ZCAN_TransmitFD(ZlgChannelHandle channel_handle, ZCAN_TransmitFD_Data* pTransmit, uint len)
     {
         if (!TryGetChannel(channel_handle.DangerousGetHandle(), out var ch)) return 0;
+        if (!ch.Started) return 0; // a stopped channel accepts nothing
         var dev = ch.Dev;
         uint sent = 0;
         for (int i = 0; i < len; i++)
@@ -465,6 +467,7 @@ public static class ZLGCAN
             bool isFd = obj->data.fdData.frameType == 1;
             byte chIndex = obj->chnl;
             if (!dev.Channels.TryGetValue(chIndex, out var ch)) continue;
+            if (!ch.Started) continue; // a stopped channel accepts nothing
             var can_id = obj->data.fdData.frame.can_id;
             int l = obj->data.fdData.frame.len;
             if (isFd) { if (l < 0) l = 0; if (l > 64) l = 64; }

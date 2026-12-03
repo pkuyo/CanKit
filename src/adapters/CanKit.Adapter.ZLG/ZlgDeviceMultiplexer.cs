@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
@@ -28,7 +29,16 @@ internal static class ZlgDeviceMultiplexer
         {
             if (_map.TryGetValue(key, out var existing))
             {
-                Interlocked.Increment(ref existing.RefCount);
+                // A count of zero means the last lease is closing the device right now. Joining
+                // it would hand out a closed device, so wait until the entry is gone and reopen.
+                var count = Volatile.Read(ref existing.RefCount);
+                if (count <= 0)
+                {
+                    Thread.Sleep(1);
+                    continue;
+                }
+                if (Interlocked.CompareExchange(ref existing.RefCount, count + 1, count) != count)
+                    continue;
                 return (existing.Device, new DeviceLease(key, existing));
             }
 
@@ -75,10 +85,10 @@ internal static class ZlgDeviceMultiplexer
             if (e == null) return;
             var c = Interlocked.Decrement(ref e.RefCount);
             if (c > 0) return;
-            if (_map.TryRemove(_key, out _))
-            {
-                try { e.Device.Dispose(); } catch { }
-            }
+            // Close the device before removing the entry: while the entry is still present, a
+            // concurrent Acquire waits instead of opening the same device a second time.
+            try { e.Device.Dispose(); } catch { }
+            ((ICollection<KeyValuePair<string, Entry>>)_map).Remove(new KeyValuePair<string, Entry>(_key, e));
         }
     }
 }
