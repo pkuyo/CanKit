@@ -1045,8 +1045,12 @@ namespace CanKit.Adapter.ZLG
             lock (_autoSendGate)
             {
                 periodic.StopWhileLocked(stopHardware: !_isDisposed);
-                _periodicTransmits.Remove(periodic);
-                _autoSendIndexes.Remove(periodic.Index);
+                // Stop and Dispose can both get here. Give the index back only once: after the
+                // first call it may already belong to a newer periodic transmit.
+                if (_periodicTransmits.Remove(periodic))
+                {
+                    _autoSendIndexes.Remove(periodic.Index);
+                }
             }
         }
 

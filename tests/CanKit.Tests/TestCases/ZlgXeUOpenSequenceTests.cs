@@ -58,6 +58,27 @@ public class ZlgXeUOpenSequenceTests
     }
 
     [Fact]
+    public void Disposing_A_Stopped_Periodic_Transmit_Does_Not_Free_A_Reused_Index()
+    {
+        using var bus = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);
+        var channel = bus.Handle.DangerousGetHandle();
+        var options = new PeriodicTxOptions(TimeSpan.FromMilliseconds(100));
+
+        var first = bus.TransmitPeriodic(CanFrame.Classic(0x321, new byte[] { 1 }), options);
+        first.Stop();
+        using var second = bus.TransmitPeriodic(CanFrame.Classic(0x322, new byte[] { 2 }), options);
+        first.Dispose();
+
+        // The second transmit took over index 0, so a third one must get its own slot.
+        using var third = bus.TransmitPeriodic(CanFrame.Classic(0x323, new byte[] { 3 }), options);
+        ZLGCAN.IsAutoSendEnabled(channel, 1).Should().BeTrue();
+
+        third.Dispose();
+        ZLGCAN.IsAutoSendEnabled(channel, 1).Should().BeFalse();
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeTrue("the second transmit is still running");
+    }
+
+    [Fact]
     public void Disposing_A_Bus_Stops_Periodic_Transmit_Before_Reopening_The_Channel()
     {
         var first = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);
