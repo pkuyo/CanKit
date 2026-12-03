@@ -40,11 +40,20 @@ internal static class ZlgDeviceMultiplexer
         }
     }
 
-    // One lock per device key. The set of keys is bounded by device type and index, so the
-    // gates are kept for the lifetime of the process.
-    private static readonly ConcurrentDictionary<string, object> _gates = new(StringComparer.OrdinalIgnoreCase);
+    // A fixed set of locks, picked by the hash of the device key. Two devices may share a
+    // lock and then open or close one after the other, but the memory used does not grow with
+    // the number of device indexes a long-running process tries.
+    private static readonly object[] _gates = CreateGates(32);
 
-    private static object Gate(string key) => _gates.GetOrAdd(key, static _ => new object());
+    private static object[] CreateGates(int count)
+    {
+        var gates = new object[count];
+        for (var i = 0; i < count; i++) gates[i] = new object();
+        return gates;
+    }
+
+    private static object Gate(string key)
+        => _gates[(StringComparer.OrdinalIgnoreCase.GetHashCode(key) & int.MaxValue) % _gates.Length];
 
     private sealed class Entry
     {
