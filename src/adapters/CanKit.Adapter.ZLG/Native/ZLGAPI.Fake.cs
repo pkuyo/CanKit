@@ -235,12 +235,17 @@ public static class ZLGCAN
         dev.MergeRxEvt.Set();
     }
 
-    private static void RouteTx(Device dev, Channel txCh, bool isFd, uint can_id, byte lenOrDlc, byte fdFlags, ReadOnlySpan<byte> data)
+    // transmit_type 2 (self-reception) and 3 (single-shot self-reception) request an echo per frame.
+    private static bool IsSelfReception(uint transmitType) => transmitType is 2 or 3;
+
+    private static void RouteTx(Device dev, Channel txCh, bool isFd, uint can_id, byte lenOrDlc, byte fdFlags, ReadOnlySpan<byte> data,
+        bool echoRequested = false)
     {
         if (!txCh.Started) return;
 
-        // echo to self if Echo mode
-        if (txCh.WorkMode == ChannelWorkMode.Echo)
+        // Echo to self when the frame asks for it, or when the channel was put into echo mode
+        // through work_mode. Devices without a work_mode property only have the per-frame request.
+        if (echoRequested || txCh.WorkMode == ChannelWorkMode.Echo)
         {
             if (isFd)
                 EnqueueFd(txCh, can_id, lenOrDlc, (byte)(fdFlags | TX_ECHO_FLAG), data);
@@ -384,10 +389,18 @@ public static class ZLGCAN
         if (!TryGetChannel(chn_handle.DangerousGetHandle(), out var ch)) return 0;
         while (ch.RxClassic.TryDequeue(out _)) { }
         while (ch.RxFd.TryDequeue(out _)) { }
+        // Like the driver: a reset channel is off the bus until ZCAN_StartCAN is called again.
+        ch.Started = false;
         return OK;
     }
 
-    public static uint ZCAN_ClearBuffer(ZlgChannelHandle chn_handle) => ZCAN_ResetCAN(chn_handle);
+    public static uint ZCAN_ClearBuffer(ZlgChannelHandle chn_handle)
+    {
+        if (!TryGetChannel(chn_handle.DangerousGetHandle(), out var ch)) return 0;
+        while (ch.RxClassic.TryDequeue(out _)) { }
+        while (ch.RxFd.TryDequeue(out _)) { }
+        return OK;
+    }
 
     public static uint ZCAN_GetReceiveNum(ZlgChannelHandle channel_handle, byte type)
     {
@@ -410,7 +423,7 @@ public static class ZLGCAN
             int dlc = td->frame.can_dlc;
             var buf = new byte[dlc];
             for (int b = 0; b < dlc; b++) buf[b] = td->frame.data[b];
-            RouteTx(dev, ch, false, can_id, (byte)dlc, 0, buf);
+            RouteTx(dev, ch, false, can_id, (byte)dlc, 0, buf, IsSelfReception(td->transmit_type));
             sent++;
         }
         return sent;
@@ -430,7 +443,8 @@ public static class ZLGCAN
             if (l < 0) l = 0; if (l > 64) l = 64;
             var buf = new byte[l];
             for (int b = 0; b < l; b++) buf[b] = td->frame.data[b];
-            RouteTx(dev, ch, true, can_id, (byte)l, td->frame.flags, buf);
+            RouteTx(dev, ch, true, can_id, (byte)l, td->frame.flags, buf,
+                IsSelfReception(td->transmit_type) || (td->frame.flags & TX_ECHO_FLAG) != 0);
             sent++;
         }
         return sent;

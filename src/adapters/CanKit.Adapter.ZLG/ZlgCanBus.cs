@@ -28,7 +28,12 @@ namespace CanKit.Adapter.ZLG
 
     public sealed class ZlgCanBus : ICanBus<ZlgBusRtConfigurator>, IOwnership
     {
+        // Number of open buses per native channel. Opening the same endpoint twice yields two
+        // buses on one channel, and only the last one to close may take the channel off the bus.
+        private static readonly Dictionary<string, int> ChannelUsers = new();
+
         private readonly HashSet<int> _autoSendIndexes = new();
+        private readonly string _channelKey;
         private readonly object _autoSendGate = new();
 
         private readonly IntPtr _devicePtr;
@@ -65,6 +70,7 @@ namespace CanKit.Adapter.ZLG
             ZlgPlatformGuard.EnsureSupported();
             _devicePtr = device.NativeHandler.DangerousGetHandle();
             _deviceType = (ZlgDeviceKind)((ZlgDeviceType)device.Options.DeviceType).Code;
+            _channelKey = _devicePtr + "|" + options.ChannelIndex;
 
             Options = new ZlgBusRtConfigurator();
             Options.Init((ZlgBusOptions)options);
@@ -191,6 +197,28 @@ namespace CanKit.Adapter.ZLG
             }
 
             StartReceiveLoop();
+            lock (ChannelUsers)
+            {
+                ChannelUsers.TryGetValue(_channelKey, out var users);
+                ChannelUsers[_channelKey] = users + 1;
+            }
+        }
+
+        // Returns true when the closing bus was the last one on its native channel.
+        private bool ReleaseChannel()
+        {
+            lock (ChannelUsers)
+            {
+                if (!ChannelUsers.TryGetValue(_channelKey, out var users))
+                    return true;
+                if (users > 1)
+                {
+                    ChannelUsers[_channelKey] = users - 1;
+                    return false;
+                }
+                ChannelUsers.Remove(_channelKey);
+                return true;
+            }
         }
 
         public ZlgChannelHandle Handle => _handle;
@@ -275,8 +303,30 @@ namespace CanKit.Adapter.ZLG
         public int Transmit(IEnumerable<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            var hadFrames = frames is not ICollection<CanFrame> { Count: 0 };
-            return TraceTransmit(_transceiver.Transmit(this, frames), hadFrames);
+            if (frames is ICollection<CanFrame> known)
+            {
+                return TraceTransmit(_transceiver.Transmit(this, frames), known.Count > 0);
+            }
+
+            // A lazy sequence only reveals whether it had frames while it is enumerated.
+            var counted = new CountingFrames(frames);
+            return TraceTransmit(_transceiver.Transmit(this, counted), counted.Count > 0);
+        }
+
+        private sealed class CountingFrames(IEnumerable<CanFrame> inner) : IEnumerable<CanFrame>
+        {
+            public int Count { get; private set; }
+
+            public IEnumerator<CanFrame> GetEnumerator()
+            {
+                foreach (var frame in inner)
+                {
+                    Count++;
+                    yield return frame;
+                }
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
         public int Transmit(ReadOnlySpan<CanFrame> frames, int _ = 0)
@@ -376,10 +426,15 @@ namespace CanKit.Adapter.ZLG
                     StopReceiveLoop();
                     // Reset() cannot be used here: the bus is already marked as disposed, so it
                     // would throw before reaching the driver and the channel would stay on the bus.
-                    var status = ZLGCAN.ZCAN_ResetCAN(_handle);
-                    if (status != ZlgErr.StatusOk)
+                    // A reset channel needs ZCAN_StartCAN again, so it is left alone while another
+                    // bus still uses it.
+                    if (ReleaseChannel())
                     {
-                        CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {status}).");
+                        var status = ZLGCAN.ZCAN_ResetCAN(_handle);
+                        if (status != ZlgErr.StatusOk)
+                        {
+                            CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {status}).");
+                        }
                     }
                 }
                 catch (CanKitException ex)
