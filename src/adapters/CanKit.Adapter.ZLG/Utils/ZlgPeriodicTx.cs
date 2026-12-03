@@ -72,21 +72,14 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
     public TimeSpan Period { get; private set; }
     public int RepeatCount { get; private set; }
     public int RemainingCount { get; } = -1;
+    internal ushort Index => _index;
 
-    public void Stop()
-    {
-        if (_stopped) return;
-        _stopped = true;
-        try
-        {
-            StopHardware();
-        }
-        catch
-        {
-        }
-    }
+    public void Stop() => _bus.StopPeriodic(this);
 
     public void Update(CanFrame? frame = null, TimeSpan? period = null, int? repeatCount = null)
+        => _bus.UpdatePeriodic(this, frame, period, repeatCount);
+
+    internal void UpdateWhileLocked(CanFrame? frame, TimeSpan? period, int? repeatCount)
     {
         if (_stopped) throw new CanBusDisposedException();
 
@@ -111,7 +104,21 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
     public void Dispose()
     {
         Stop();
-        _bus.FreeAutoSendIndex(_index);
+    }
+
+    internal void StopWhileLocked(bool stopHardware)
+    {
+        if (_stopped) return;
+        _stopped = true;
+        if (!stopHardware) return;
+        try
+        {
+            StopHardware();
+        }
+        catch
+        {
+            // Bus shutdown must continue even when a device rejects cleanup.
+        }
     }
 
     public event EventHandler? Completed
@@ -175,8 +182,10 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
             throw new NotSupportedException("Unsupported frame type for ZLG periodic transmit.");
         }
 
-
-        ZlgErr.ThrowIfError(ZLGCAN.ZCAN_SetValue(_bus.Handle.DeviceHandle, $"{chan}/apply_auto_send", "0"),
-            "ZCAN_SetValue(apply_auto_send)", _bus.Handle);
+        if (!_bus.AutoSendAppliesImmediately)
+        {
+            ZlgErr.ThrowIfError(ZLGCAN.ZCAN_SetValue(_bus.Handle.DeviceHandle, $"{chan}/apply_auto_send", "0"),
+                "ZCAN_SetValue(apply_auto_send)", _bus.Handle);
+        }
     }
 }

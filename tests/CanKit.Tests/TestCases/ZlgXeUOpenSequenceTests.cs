@@ -8,8 +8,12 @@ using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
+using CanKit.Adapter.ZLG.Definitions;
+using CanKit.Adapter.ZLG.Native;
+using CanKit.Adapter.ZLG.Providers;
 using CanKit.Core;
 using CanKit.Core.Diagnostics;
+using CanKit.Core.Exceptions;
 using FluentAssertions;
 using Xunit;
 
@@ -33,6 +37,66 @@ public class ZlgXeUOpenSequenceTests
         var received = bus.Receive(1, 2000).ToList();
         received.Should().ContainSingle();
         received[0].CanFrame.ID.Should().Be(0x123);
+    }
+
+    [Fact]
+    public void Periodic_Transmit_Does_Not_Use_The_Unsupported_Apply_Command()
+    {
+        using var bus = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);
+
+        var start = () => bus.TransmitPeriodic(
+            CanFrame.Classic(0x321, new byte[] { 0xAA }),
+            new PeriodicTxOptions(TimeSpan.FromMilliseconds(100)));
+
+        var periodic = start.Should().NotThrow().Which;
+        var channel = bus.Handle.DangerousGetHandle();
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeTrue();
+
+        periodic.Dispose();
+
+        ZLGCAN.IsAutoSendEnabled(channel, 0).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Disposing_A_Bus_Stops_Periodic_Transmit_Before_Reopening_The_Channel()
+    {
+        var first = (CanKit.Adapter.ZLG.ZlgCanBus)CanBus.Open(Endpoint, ConfigureEcho);
+        var oldPeriodic = first.TransmitPeriodic(
+            CanFrame.Classic(0x321, new byte[] { 0xAA }),
+            new PeriodicTxOptions(TimeSpan.FromMilliseconds(100)));
+        var oldChannel = first.Handle.DangerousGetHandle();
+        ZLGCAN.IsAutoSendEnabled(oldChannel, 0).Should().BeTrue();
+
+        first.Dispose();
+        ZLGCAN.IsAutoSendEnabled(oldChannel, 0).Should().BeFalse();
+
+        var updateOldPeriodic = () => oldPeriodic.Update(period: TimeSpan.FromMilliseconds(200));
+        updateOldPeriodic.Should().Throw<CanBusDisposedException>();
+
+        using var reopened = CanBus.Open(Endpoint, ConfigureEcho);
+        var disposeOldPeriodic = () => oldPeriodic.Dispose();
+        disposeOldPeriodic.Should().NotThrow();
+
+        reopened.Transmit(new[] { CanFrame.Classic(0x322, new byte[] { 8 }) }).Should().Be(1);
+        reopened.Receive(1, 2000).Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Only_Models_With_Hardware_AutoSend_Advertise_CyclicTx()
+    {
+        new USBCANEProvider(ZlgDeviceType.ZCAN_USBCAN_2E_U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeTrue();
+        new USBCANEProvider(ZlgDeviceType.ZCAN_USBCAN_4E_U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeTrue();
+        new USBCANEProvider(ZlgDeviceType.ZCAN_USBCAN_8E_U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeTrue();
+
+        new USBCANEProvider(ZlgDeviceType.ZCAN_USBCAN_E_U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeFalse();
+        new USBCANEProvider(ZlgDeviceType.ZCAN_PCI5010U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeFalse();
+        new USBCANEProvider(ZlgDeviceType.ZCAN_PCI5020U).StaticFeatures
+            .HasFlag(CanFeature.CyclicTx).Should().BeFalse();
     }
 
     [Fact]

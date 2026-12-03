@@ -29,6 +29,7 @@ namespace CanKit.Adapter.ZLG
     public sealed class ZlgCanBus : ICanBus<ZlgBusRtConfigurator>, IOwnership
     {
         private readonly HashSet<int> _autoSendIndexes = new();
+        private readonly HashSet<ZlgPeriodicTx> _periodicTransmits = new();
         private readonly ChannelSlot _channel;
         private readonly bool _registered;
         private int _disposeEntered;
@@ -271,6 +272,14 @@ namespace CanKit.Adapter.ZLG
             _deviceType == ZlgDeviceKind.ZCAN_USBCAN_4E_U ||
             _deviceType == ZlgDeviceKind.ZCAN_USBCAN_8E_U;
 
+        // Unlike the CAN FD families, these devices apply an auto_send entry immediately.
+        // Their property table does not expose apply_auto_send, so issuing it fails even
+        // though the entry itself was accepted.
+        internal bool AutoSendAppliesImmediately =>
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_2E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_4E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_8E_U;
+
         // Sets a property whose rejection is not fatal and records the rejection for diagnosis.
         private void SetOptionalValue(string name, string value)
         {
@@ -379,14 +388,20 @@ namespace CanKit.Adapter.ZLG
             ThrowIfDisposed();
             if ((Options.Features & CanFeature.CyclicTx) != 0)
             {
-                if (GetAutoSendIndex(false) < MaxFilterCount)
+                lock (_autoSendGate)
                 {
-                    return new ZlgPeriodicTx(this, frame, options);
-                }
-                if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) == 0)
-                {
-                    throw new CanBusException(CanKitErrorCode.FeatureNotSupported,
-                        $"ZlgCan Bus only supported {MaxFilterCount} set of filters.");
+                    ThrowIfDisposed();
+                    if (GetAutoSendIndex(false) < MaxFilterCount)
+                    {
+                        var periodic = new ZlgPeriodicTx(this, frame, options);
+                        _periodicTransmits.Add(periodic);
+                        return periodic;
+                    }
+                    if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) == 0)
+                    {
+                        throw new CanBusException(CanKitErrorCode.FeatureNotSupported,
+                            $"ZlgCan Bus only supported {MaxFilterCount} set of filters.");
+                    }
                 }
             }
             if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) != 0)
@@ -450,7 +465,18 @@ namespace CanKit.Adapter.ZLG
             }
             try
             {
-                _isDisposed = true;
+                // Periodic operations use the same gate as creation and updates. Stop their
+                // hardware entries before the native device handle can be released or recycled.
+                lock (_autoSendGate)
+                {
+                    foreach (var periodic in _periodicTransmits)
+                    {
+                        periodic.StopWhileLocked(stopHardware: true);
+                    }
+                    _periodicTransmits.Clear();
+                    _autoSendIndexes.Clear();
+                    _isDisposed = true;
+                }
                 _asyncRx.Complete();
                 try
                 {
@@ -1007,12 +1033,35 @@ namespace CanKit.Adapter.ZLG
 
         internal bool FreeAutoSendIndex(int index)
         {
-            ThrowIfDisposed();
             lock (_autoSendGate)
             {
                 return _autoSendIndexes.Remove(index);
             }
 
+        }
+
+        internal void StopPeriodic(ZlgPeriodicTx periodic)
+        {
+            lock (_autoSendGate)
+            {
+                periodic.StopWhileLocked(stopHardware: !_isDisposed);
+                _periodicTransmits.Remove(periodic);
+                _autoSendIndexes.Remove(periodic.Index);
+            }
+        }
+
+        internal void UpdatePeriodic(
+            ZlgPeriodicTx periodic,
+            CanFrame? frame,
+            TimeSpan? period,
+            int? repeatCount)
+        {
+            lock (_autoSendGate)
+            {
+                ThrowIfDisposed();
+                if (!_periodicTransmits.Contains(periodic)) throw new CanBusDisposedException();
+                periodic.UpdateWhileLocked(frame, period, repeatCount);
+            }
         }
 
         private int MaxFilterCount

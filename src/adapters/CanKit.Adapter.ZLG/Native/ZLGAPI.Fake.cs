@@ -52,6 +52,9 @@ public static class ZLGCAN
         public static IntPtr NextCh  = (IntPtr)0x2001;
         public static readonly Dictionary<IntPtr, Device> Devices = new();
         public static readonly Dictionary<IntPtr, Channel> Channels = new();
+        // Keep the effective device table after close so tests can verify that the adapter
+        // explicitly disabled entries before releasing the native handle.
+        public static readonly Dictionary<(IntPtr Channel, ushort Index), bool> AutoSendEnabled = new();
         public static readonly DateTime Epoch = DateTime.UtcNow;
     }
 
@@ -101,6 +104,7 @@ public static class ZLGCAN
         // Temp start for current pending record; a subsequent filter_end finalizes a record
         public bool PendingHasStart;
         public uint PendingStart;
+        public readonly Dictionary<ushort, bool> PendingAutoSend = new();
         // RX queues
         public readonly ConcurrentQueue<ZCAN_Receive_Data> RxClassic = new();
         public readonly ConcurrentQueue<ZCAN_ReceiveFD_Data> RxFd = new();
@@ -137,6 +141,11 @@ public static class ZLGCAN
         1 => 0,
         _ => -1
     };
+
+    private static bool AutoSendAppliesImmediately(uint deviceType)
+        => deviceType is (uint)ZlgDeviceKind.ZCAN_USBCAN_2E_U or
+            (uint)ZlgDeviceKind.ZCAN_USBCAN_4E_U or
+            (uint)ZlgDeviceKind.ZCAN_USBCAN_8E_U;
 
     private static bool IsExtended(uint can_id) => (can_id & CAN_EFF_FLAG) != 0;
     private static bool IsRtr(uint can_id) => (can_id & CAN_RTR_FLAG) != 0;
@@ -584,6 +593,13 @@ public static class ZLGCAN
         if (!dev.Channels.TryGetValue(chIdx, out var ch)) return 0;
 
         string key = parts.Length >= 2 ? parts[1] : string.Empty;
+        // USBCAN-xE-U auto-send entries take effect immediately and these devices do not
+        // implement the separate apply command used by the CAN FD families.
+        if (key == "apply_auto_send" && AutoSendAppliesImmediately(dev.Type))
+        {
+            return 0;
+        }
+
         switch (key)
         {
             case "baud_rate":
@@ -641,6 +657,26 @@ public static class ZLGCAN
                 ch.PendingRangeRules.Clear();
                 ch.HasMaskFilter = false; // switch to range mode
                 break;
+            case "apply_auto_send":
+                lock (World.Gate)
+                {
+                    foreach (var entry in ch.PendingAutoSend)
+                    {
+                        World.AutoSendEnabled[(ch.Handle, entry.Key)] = entry.Value;
+                    }
+                    ch.PendingAutoSend.Clear();
+                }
+                break;
+            case "clear_auto_send":
+                lock (World.Gate)
+                {
+                    var entries = World.AutoSendEnabled.Keys
+                        .Where(entry => entry.Channel == ch.Handle)
+                        .ToArray();
+                    foreach (var entry in entries) World.AutoSendEnabled[entry] = false;
+                    ch.PendingAutoSend.Clear();
+                }
+                break;
             case "set_bus_usage_period":
                 _ = uint.TryParse(value, out dev.BusUsagePeriodMs);
                 break;
@@ -660,8 +696,51 @@ public static class ZLGCAN
         return OK;
     }
 
-    public static uint ZCAN_SetValue(ZlgDeviceHandle device_handle, string path, IntPtr value) => OK;
-    public static uint ZCAN_SetValue(IntPtr device_handle, string path, IntPtr value) => OK;
+    public static uint ZCAN_SetValue(ZlgDeviceHandle device_handle, string path, IntPtr value)
+        => ZCAN_SetValue(device_handle?.DangerousGetHandle() ?? IntPtr.Zero, path, value);
+
+    public static unsafe uint ZCAN_SetValue(IntPtr device_handle, string path, IntPtr value)
+    {
+        if (!TryGetDevice(device_handle, out var dev) || value == IntPtr.Zero) return 0;
+        var parts = path.Split(new[]{'/'}, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || !int.TryParse(parts[0], out var chIdx) ||
+            !dev.Channels.TryGetValue(chIdx, out var ch)) return 0;
+
+        ushort index;
+        bool enabled;
+        switch (parts[1])
+        {
+            case "auto_send":
+                var can = *(ZCAN_AUTO_TRANSMIT_OBJ*)value;
+                index = can.index;
+                enabled = can.enable != 0;
+                break;
+            case "auto_send_canfd":
+                var canFd = *(ZCANFD_AUTO_TRANSMIT_OBJ*)value;
+                index = canFd.index;
+                enabled = canFd.enable != 0;
+                break;
+            default:
+                return OK;
+        }
+
+        lock (World.Gate)
+        {
+            if (AutoSendAppliesImmediately(dev.Type))
+                World.AutoSendEnabled[(ch.Handle, index)] = enabled;
+            else
+                ch.PendingAutoSend[index] = enabled;
+        }
+        return OK;
+    }
+
+    public static bool IsAutoSendEnabled(IntPtr channelHandle, ushort index)
+    {
+        lock (World.Gate)
+        {
+            return World.AutoSendEnabled.TryGetValue((channelHandle, index), out var enabled) && enabled;
+        }
+    }
 
     public static IntPtr ZCAN_GetValue(IntPtr device_handle, string path)
     {
