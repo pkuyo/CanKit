@@ -8,6 +8,7 @@ internal static class CandleNative
     internal const uint ExtendedId = 0x80000000;
     internal const uint RemoteRequest = 0x40000000;
     internal const uint ErrorId = 0x20000000;
+    internal const byte OverflowFlag = 0x01;
     internal const int ReadTimeout = 15;
 
     [Flags]

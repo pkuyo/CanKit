@@ -22,7 +22,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
     private readonly CandlelightDevice _device;
     private readonly byte _channel;
     private readonly ITransceiver _transceiver;
-    private readonly BlockingCollection<CandleNative.Frame> _incoming;
+    private readonly BlockingCollection<CandleNative.Frame?> _incoming;
     private readonly object _incomingGate = new();
     private readonly AsyncFramePipe<CanReceiveData> _receive;
     private readonly object _publishGate = new();
@@ -31,6 +31,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
     private Func<CanFrame, bool> _filter = _ => true;
     private IDisposable? _owner;
     private Exception? _incomingFault;
+    private int _incomingOverflow;
     private int _disposed;
 
     internal CandlelightBus(CandlelightDevice device, CandlelightBusOptions options, ITransceiver transceiver)
@@ -49,7 +50,7 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         Options = new CandlelightBusRtConfigurator();
         Options.Init(options);
         _transceiver = transceiver;
-        _incoming = new BlockingCollection<CandleNative.Frame>(options.AsyncBufferCapacity);
+        _incoming = new BlockingCollection<CandleNative.Frame?>(options.AsyncBufferCapacity);
         _receive = new AsyncFramePipe<CanReceiveData>(options.AsyncBufferCapacity,
             static item => item.CanFrame.Dispose());
         _policy = options.ExceptionPolicy ?? CanExceptionPolicy.Default;
@@ -107,9 +108,12 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
             try
             {
                 if (Volatile.Read(ref _disposed) != 0 || _incoming.IsAddingCompleted) return;
+                if (Options.AllowErrorInfo && (frame.Flags & CandleNative.OverflowFlag) != 0)
+                    Interlocked.Exchange(ref _incomingOverflow, 1);
                 if (!_incoming.TryAdd(frame))
                 {
-                    _incoming.TryTake(out _);
+                    if (_incoming.TryTake(out var dropped) && dropped.HasValue && Options.AllowErrorInfo)
+                        Interlocked.Exchange(ref _incomingOverflow, 1);
                     _incoming.TryAdd(frame);
                 }
             }
@@ -133,12 +137,31 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         foreach (var frame in _incoming.GetConsumingEnumerable())
         {
             if (Volatile.Read(ref _disposed) != 0) break;
-            try { Deliver(frame); }
+            try
+            {
+                ReportIncomingOverflow();
+                if (frame.HasValue) Deliver(frame.Value);
+                ReportIncomingOverflow();
+            }
             catch (Exception ex) { _exceptions.Report(ex, CanExceptionSource.BackgroundLoop); }
         }
+        if (Volatile.Read(ref _disposed) == 0) ReportIncomingOverflow();
         var fault = Volatile.Read(ref _incomingFault);
         if (fault != null && Volatile.Read(ref _disposed) == 0)
             _exceptions.Report(fault, CanExceptionSource.BackgroundLoop, CanExceptionSeverity.Fault);
+    }
+
+    private void ReportIncomingOverflow()
+    {
+        if (Interlocked.Exchange(ref _incomingOverflow, 0) == 0) return;
+        var info = new DefaultCanErrorInfo
+        {
+            Type = FrameErrorType.Controller,
+            ControllerStatus = CanControllerStatus.RxOverflow,
+            SystemTimestamp = DateTime.UtcNow,
+            Direction = FrameDirection.Rx
+        };
+        InvokeSubscriber(() => ErrorFrameReceived?.Invoke(this, info));
     }
 
     private void Deliver(CandleNative.Frame native)
@@ -305,7 +328,15 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         ThrowIfDisposed();
         lock (_publishGate)
         {
-            while (_incoming.TryTake(out _)) { }
+            lock (_incomingGate)
+            {
+                while (_incoming.TryTake(out _)) { }
+                if (Volatile.Read(ref _incomingOverflow) != 0 && !_incoming.IsAddingCompleted)
+                {
+                    try { _incoming.TryAdd(null); }
+                    catch (InvalidOperationException) { }
+                }
+            }
             ClearReceiveBuffer();
         }
     }
