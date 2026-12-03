@@ -140,6 +140,27 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Fact]
+    public async Task Send_Completes_While_Read_Is_Blocked()
+    {
+        using var readEntered = new ManualResetEventSlim();
+        using var releaseRead = new ManualResetEventSlim();
+        var api = new FakeCandleApi { OnRead = () => { readEntered.Set(); releaseRead.Wait(); } };
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = NewBus(device, provider, 0);
+
+        try
+        {
+            readEntered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+            var send = Task.Run(() => bus.Transmit(CanFrame.Classic(0x123)));
+            (await Task.WhenAny(send, Task.Delay(3000))).Should().Be(send);
+            (await send).Should().Be(1);
+            api.Sent.Should().ContainSingle().Which.CanId.Should().Be(0x123);
+        }
+        finally { releaseRead.Set(); }
+    }
+
+    [Fact]
     public void Timing_Uses_Requested_Bitrate_And_Sample_Point()
     {
         var timing = CandleTiming.Calculate(FakeCandleApi.DefaultCapabilities, 500_000, 875);
@@ -644,6 +665,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool FailStart { get; set; }
         public byte? FailStopChannel { get; set; }
         public volatile bool FailRead;
+        public Action? OnRead { get; set; }
         public int OpenCount { get; private set; }
         public int CloseCount { get; private set; }
         public int FreeDeviceCount { get; private set; }
@@ -682,6 +704,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool Read(IntPtr device, out CandleNative.Frame frame, uint timeoutMilliseconds)
         {
             LastReadTimeoutMilliseconds = timeoutMilliseconds;
+            OnRead?.Invoke();
             if (FailRead) { frame = default; _error = 17; return false; }
             if (_frames.TryDequeue(out frame)) return true;
             Thread.Sleep((int)timeoutMilliseconds);

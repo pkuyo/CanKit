@@ -238,19 +238,20 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
         {
             while (true)
             {
-                CandleNative.Frame frame;
                 CandlelightBus? destination = null;
-                bool received;
                 lock (_gate)
                 {
                     while (!_stopping && _channels.Count == 0) Monitor.Wait(_gate);
                     if (_stopping) return;
-                    received = _api.Read(_handle, out frame, ReadTimeoutMilliseconds);
-                    if (received)
-                        _channels.TryGetValue(frame.Channel, out destination);
-                    else if (_api.LastError(_handle) != CandleNative.ReadTimeout)
-                        throw Error(_api, _handle, "read frame");
                 }
+                var received = _api.Read(_handle, out var frame, ReadTimeoutMilliseconds);
+                if (received)
+                {
+                    lock (_gate)
+                        _channels.TryGetValue(frame.Channel, out destination);
+                }
+                else if (_api.LastError(_handle) != CandleNative.ReadTimeout)
+                    throw Error(_api, _handle, "read frame");
                 destination?.Enqueue(frame);
             }
         }
