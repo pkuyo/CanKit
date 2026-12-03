@@ -96,7 +96,14 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
 
         var address = Options.Address;
         var channel = Options.ChannelIndex;
-        _connection = new CanSubConnection(address, ((CanSubBusOptions)options).Port, channel);
+        var port = ((CanSubBusOptions)options).Port;
+        if (string.IsNullOrWhiteSpace(address))
+            throw new CanBusConfigurationException("CANsub address is not set.");
+        if (channel is < 1 or > 4)
+            throw new CanBusConfigurationException($"Invalid CANsub channel {channel} (1-4).");
+        if (port is < 1 or > 65535)
+            throw new CanBusConfigurationException($"Invalid CANsub port {port}.");
+        _connection = new CanSubConnection(address, port, channel);
         try
         {
             _connection.Open(PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo),
@@ -146,18 +153,24 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         return BitTimingSolver.FromSamplePoint(ClockMHz, phase.Bitrate ?? defaultBitrate, samplePoint, limits);
     }
 
-    /// <summary>Hardware filters; the device accepts no frames without one.</summary>
+    /// <summary>
+    /// Hardware filters; the device accepts no frames without one. Values are limited to the ID width (11 or 29
+    /// bits), so e.g. a mask of -1 compares all ID bits.
+    /// </summary>
     internal static IReadOnlyList<string> FiltersJson(IList<IFilterRule> rules)
     {
         static string Json(bool extended, bool range, uint f1, uint f2) => string.Format(CultureInfo.InvariantCulture,
             "{{\"is_extended\":{0},\"is_range\":{1},\"f1\":{2},\"f2\":{3}}}",
             extended ? "true" : "false", range ? "true" : "false", f1, f2);
+        static uint IdBits(CanFilterIDType type) => type == CanFilterIDType.Extend ? 0x1FFFFFFFu : 0x7FFu;
 
         if (rules.Count == 0) return [Json(false, false, 0, 0), Json(true, false, 0, 0)];
         return rules.Select(rule => rule switch
         {
-            FilterRule.Mask m => Json(m.FilterIdType == CanFilterIDType.Extend, false, m.AccCode, m.AccMask),
-            FilterRule.Range r => Json(r.FilterIdType == CanFilterIDType.Extend, true, r.From, r.To),
+            FilterRule.Mask m => Json(m.FilterIdType == CanFilterIDType.Extend, false,
+                m.AccCode & IdBits(m.FilterIdType), m.AccMask & IdBits(m.FilterIdType)),
+            FilterRule.Range r => Json(r.FilterIdType == CanFilterIDType.Extend, true,
+                Math.Min(r.From, IdBits(r.FilterIdType)), Math.Min(r.To, IdBits(r.FilterIdType))),
             _ => throw new CanBusConfigurationException($"Unsupported filter rule {rule.GetType().Name}.")
         }).ToArray();
     }
@@ -165,6 +178,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     internal int Send(IEnumerable<CanFrame> frames)
     {
         ThrowIfDisposed();
+        if (Options.WorkMode == ChannelWorkMode.ListenOnly)
+            throw new InvalidOperationException("CANsub bus is open in listen-only mode; frames cannot be sent.");
         var payload = new List<byte>(CanSubProtocol.MaxBatchSize + 80);
         var sent = 0;
         var batched = 0;
@@ -431,7 +446,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
 
     /// <summary>
     /// Closes the channel: the device transmits the frames it has queued and confirms. If that takes longer than
-    /// three seconds, the device is asked to discard them.
+    /// three seconds, the device is asked to discard them. A transmit that is blocked because the device queue is
+    /// full (e.g. no ACK on the bus) is ended the same way, or by closing the connection if it stays blocked.
     /// Do not call it from a <see cref="FrameObserved"/> or <see cref="FrameReceived"/> handler: it waits for the
     /// receive loop that runs the handler, which stalls the close by up to two such timeouts.
     /// </summary>
@@ -441,19 +457,33 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         _closing = true;
         try
         {
-            _sendLock.Wait();
-            try
+            var locked = _sendLock.Wait(CloseTimeout);
+            if (!locked)
             {
-                _connection.CloseOutputAsync().Wait(CloseTimeout);
-            }
-            catch { /* the connection is already gone */ }
-            finally
-            {
-                _sendLock.Release();
-            }
-            if (!_receiveLoop.Wait(CloseTimeout))
-            {
+                // A transmit is blocked: the device queue is full. Discarding it lets the device read again.
                 _connection.AbortQueued();
+                locked = _sendLock.Wait(CloseTimeout);
+            }
+            if (locked)
+            {
+                try
+                {
+                    _connection.CloseOutputAsync().Wait(CloseTimeout);
+                }
+                catch { /* the connection is already gone */ }
+                finally
+                {
+                    _sendLock.Release();
+                }
+                if (!_receiveLoop.Wait(CloseTimeout))
+                {
+                    _connection.AbortQueued();
+                    _receiveLoop.Wait(CloseTimeout);
+                }
+            }
+            else
+            {
+                _connection.Abort();
                 _receiveLoop.Wait(CloseTimeout);
             }
         }

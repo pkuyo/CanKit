@@ -17,12 +17,12 @@ dotnet add package CanKit.Adapter.CANsub
 
 ## Endpoint Format
 
-- `cansub://<address>/<channel>`
+- `cansub://<address>[:<port>]/<channel>`
   - `address`: device hostname (`<id>-usb.local`, `<id>-eth.local`) or IP address. With an IP address the
     certificate chain is verified, but not the hostname: any CANsub certificate is accepted for that IP, so use a
     hostname on untrusted networks. The device has IPv4 addresses only.
   - `channel`: 1 (CAN1) to 4. Defaults to 1.
-  - Optional query `port` for a non-default HTTPS port.
+  - `port`: HTTPS port, 443 unless set (in the address or as query `?port=<port>`).
 
 ## Quick Start
 
@@ -44,12 +44,16 @@ var frames = bus.Receive(10, timeOut: 100);
 - Mask and range filters are programmed into the device. Mask bits set to 1 are compared (`AccMask`), as in the
   other adapters.
 - Error frames (bit, ACK, form, stuff, CRC) are reported through `ErrorFrameReceived` when error info is enabled.
-- Work modes: Normal, ListenOnly, Echo (transmit acknowledgements from the device, `IsEcho = true`).
+- Work modes: Normal, ListenOnly (transmit throws), Echo (transmit acknowledgements from the device, `IsEcho = true`).
 - Periodic transmit uses the software scheduler.
 - `ReceiveTimestamp` is the device clock in microseconds since 2025-01-01 00:00 UTC (add 1735689600 s for Unix
   time). The clock starts at 2025-01-01 when the device powers up, unless it is set through the REST API or PTP.
 - `BusState`, `ErrorCounters()` and `BusUsage()` read the status from the device (a blocking HTTPS request).
 - Only one client can open a channel at a time.
+- The device API version must match exactly (currently `05.00`): a new API version (major or minor) may change the
+  API, so a new firmware API needs an adapter update.
+- A lost connection (e.g. unplugged cable) is detected by TCP keep-alive and raised through `FaultOccurred` (.NET
+  Framework and .NET 8+).
 
 ## Hardware Tests
 

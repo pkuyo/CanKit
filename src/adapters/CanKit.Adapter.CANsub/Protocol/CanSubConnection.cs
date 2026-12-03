@@ -74,6 +74,7 @@ internal sealed class CanSubConnection : IDisposable
                 var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                 try
                 {
+                    EnableKeepAlive(socket);
                     await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), token)
                         .ConfigureAwait(false);
                     return new NetworkStream(socket, ownsSocket: true);
@@ -100,8 +101,27 @@ internal sealed class CanSubConnection : IDisposable
             ServerCertificateCustomValidationCallback = (_, cert, _, errors) => cert is not null && Validate(cert, errors)
         };
         _http = new HttpClient(handler) { BaseAddress = new Uri($"https://{_host}/api/"), Timeout = NetTimeout };
+        // TCP keep-alive on .NET Framework (REST and WebSocket share the service point); not available to this build
+        // on .NET Core 3.1-7, where the WebSocket socket is not exposed.
+        try { ServicePointManager.FindServicePoint(new Uri($"https://{_host}/")).SetTcpKeepAlive(true, 1000, 1000); }
+        catch (PlatformNotSupportedException) { }
 #endif
     }
+
+#if NET7_0_OR_GREATER
+    /// <summary>
+    /// TCP keep-alive detects a lost connection (e.g. an unplugged cable) on a quiet bus; WebSocket keep-alive cannot
+    /// be used (see <see cref="Open"/>). Same settings as python-can-cansub.
+    /// </summary>
+    private static void EnableKeepAlive(Socket socket)
+    {
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 1);
+        socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 1);
+        try { socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3); }
+        catch (SocketException) { /* older Windows: fixed at 10 probes */ }
+    }
+#endif
 
     private bool Validate(X509Certificate certificate, SslPolicyErrors errors)
     {
@@ -173,11 +193,14 @@ internal sealed class CanSubConnection : IDisposable
             ws.ConnectAsync(uri, new HttpMessageInvoker(_handler, disposeHandler: false), cts.Token)
                 .ConfigureAwait(false).GetAwaiter().GetResult();
 #else
-#if NETCOREAPP2_1_OR_GREATER
-            ws.Options.RemoteCertificateValidationCallback = (_, cert, _, errors) => cert is not null && Validate(cert, errors);
-#else
-            LegacyValidation.Register(_host, this);
-#endif
+            // This build also runs on .NET Core 3.1-7, whose ClientWebSocket has a per-connection callback and ignores
+            // ServicePointManager; .NET Framework has only the global callback.
+            var callback = typeof(ClientWebSocketOptions).GetProperty("RemoteCertificateValidationCallback");
+            if (callback is not null)
+                callback.SetValue(ws.Options, new RemoteCertificateValidationCallback(
+                    (_, cert, _, errors) => cert is not null && Validate(cert, errors)));
+            else
+                LegacyValidation.Register(_host, this);
             ws.ConnectAsync(uri, cts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
 #endif
         }
@@ -207,6 +230,9 @@ internal sealed class CanSubConnection : IDisposable
         try { Request(HttpMethod.Delete, $"can/{_channel}/ws", null); } catch { /* best effort */ }
     }
 
+    /// <summary>Closes the local WebSocket without a close handshake (last resort when a transmit is stalled).</summary>
+    public void Abort() => _ws?.Abort();
+
     public void Dispose()
     {
         _ws?.Dispose();
@@ -214,8 +240,8 @@ internal sealed class CanSubConnection : IDisposable
 #if NET7_0_OR_GREATER
         _handler.Dispose();
 #endif
-#if !NETCOREAPP2_1_OR_GREATER
-        LegacyValidation.Unregister(_host);
+#if !NET7_0_OR_GREATER
+        LegacyValidation.Unregister(_host, this);
 #endif
     }
 
@@ -237,7 +263,7 @@ internal sealed class CanSubConnection : IDisposable
             ? Regex.Matches(json, "\\d+").Cast<Match>().Select(m => long.Parse(m.Value, CultureInfo.InvariantCulture))
             : throw new FormatException($"Expected a JSON array of IDs, got: {json}");
 
-#if !NETCOREAPP2_1_OR_GREATER
+#if !NET7_0_OR_GREATER
     /// <summary>
     /// .NET Framework's ClientWebSocket has no per-connection certificate callback; validate CANsub hosts in the
     /// global callback and leave other hosts to the previous callback or the default policy.
@@ -268,9 +294,13 @@ internal sealed class CanSubConnection : IDisposable
             }
         }
 
-        public static void Unregister(string host)
+        /// <summary>Removes the host unless another connection to it registered later (e.g. a second channel).</summary>
+        public static void Unregister(string host, CanSubConnection connection)
         {
-            lock (Hosts) Hosts.Remove(host);
+            lock (Hosts)
+            {
+                if (Hosts.TryGetValue(host, out var current) && current == connection) Hosts.Remove(host);
+            }
         }
     }
 #endif

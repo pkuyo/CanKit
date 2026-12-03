@@ -5,9 +5,12 @@ using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Adapter.CANsub;
+using CanKit.Adapter.CANsub.Definitions;
 using CanKit.Adapter.CANsub.Protocol;
 using CanKit.Core;
 using CanKit.Core.Definitions;
+using CanKit.Core.Exceptions;
+using CanKit.Abstractions.SPI.Registry.Core.Endpoints;
 using FluentAssertions;
 using Xunit;
 
@@ -93,6 +96,21 @@ public class CanSubAdapterTests
     }
 
     [Fact]
+    public void Filters_Are_Limited_To_The_Id_Width()
+    {
+        CanSubBus.FiltersJson([
+            new FilterRule.Mask(0x123, uint.MaxValue),
+            new FilterRule.Mask(0xFFFF_FFFF, uint.MaxValue, CanFilterIDType.Extend),
+            new FilterRule.Range(0x100, uint.MaxValue),
+            new FilterRule.Range(0x900, 0xFFFF)
+        ]).Should().Equal(
+            "{\"is_extended\":false,\"is_range\":false,\"f1\":291,\"f2\":2047}",
+            "{\"is_extended\":true,\"is_range\":false,\"f1\":536870911,\"f2\":536870911}",
+            "{\"is_extended\":false,\"is_range\":true,\"f1\":256,\"f2\":2047}",
+            "{\"is_extended\":false,\"is_range\":true,\"f1\":2047,\"f2\":2047}");
+    }
+
+    [Fact]
     public void Id_List_Must_Be_A_Plain_Array()
     {
         CanSubConnection.JsonIntArray("[0,64]").Should().Equal(0, 64);
@@ -110,6 +128,27 @@ public class CanSubAdapterTests
     {
         var open = () => CanBus.Open(endpoint);
         open.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData("cansub://192.168.1.10/1", 443)]
+    [InlineData("cansub://192.168.1.10:8443/1", 8443)]
+    [InlineData("cansub://192.168.1.10/1?port=8443", 8443)]
+    public void Endpoint_Reads_The_Port(string endpoint, int port)
+    {
+        var context = CanSubEndpoint.Prepare(CanEndpoint.Parse(endpoint), null);
+        ((CanSubBusOptions)context.BusOptions).Port.Should().Be(port);
+    }
+
+    [Theory]
+    [InlineData("", 1, 443)]
+    [InlineData("192.168.1.10", 0, 443)]
+    [InlineData("192.168.1.10", 1, 0)]
+    public void Typed_Options_Are_Checked_Before_Connecting(string address, int channel, int port)
+    {
+        var open = () => CanBus.Open<CanSubBus, CanSubBusOptions, CanSubBusInitConfigurator>(
+            CanSubDeviceType.CANsub, cfg => cfg.UseAddress(address, port).UseChannelIndex(channel));
+        open.Should().Throw<CanBusConfigurationException>();
     }
 
     [Fact]

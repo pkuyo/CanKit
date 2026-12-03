@@ -13,7 +13,7 @@ namespace CanKit.Adapter.CANsub;
 
 /// <summary>
 /// Endpoint handler for scheme "cansub".
-/// Format: cansub://&lt;address&gt;/&lt;channel&gt;[?port=&lt;https port&gt;]
+/// Format: cansub://&lt;address&gt;[:&lt;https port&gt;]/&lt;channel&gt; (or ?port=&lt;https port&gt;)
 /// - address: device hostname (&lt;id&gt;-usb.local, &lt;id&gt;-eth.local) or IP address
 /// - channel: 1 (CAN1) to 4, default 1
 /// </summary>
@@ -27,7 +27,8 @@ internal static class CanSubEndpoint
         var channel = 1;
         if (parts.Length > 1 && (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out channel) || channel is < 1 or > 4))
             throw new ArgumentException($"Invalid CANsub channel '{parts[1]}' in endpoint '{ep.Original}'.");
-        var port = 443;
+        // The shared endpoint parser keeps only the host, so read a port in the address (host:8443) here.
+        var port = new Uri(ep.Original).Port is > 0 and var authorityPort ? authorityPort : 443;
         if (ep.Query.TryGetValue("port", out var portText) &&
             (!int.TryParse(portText, NumberStyles.Integer, CultureInfo.InvariantCulture, out port) || port is < 1 or > 65535))
             throw new ArgumentException($"Invalid port '{portText}' in endpoint '{ep.Original}'.");
