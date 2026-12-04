@@ -650,7 +650,7 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
                 CanProtocolViolationType.Unknown,
                 FrameErrorLocation.Invalid,
                 CanTransceiverStatus.Unknown,
-                DateTime.Now,
+                DateTime.UtcNow,
                 unchecked((uint)flags),
                 timestamp,
                 FrameDirection.Rx,
