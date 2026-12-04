@@ -20,7 +20,9 @@ dotnet add package CanKit.Adapter.ZLG
 dotnet add package CanKit.Adapter.Virtual
 ```
 
-CanKit.Core auto-discovers adapter assemblies from your references (via a small generated preload list). No manual registration is needed.
+CanKit.Core generates adapter registration calls from your NuGet references so trimming and NativeAOT can track the adapters. Projects targeting .NET 5 or later run these calls in a module initializer. On .NET Framework, registration runs on first registry access.
+
+If CanKit's MSBuild targets do not run for your project, call each adapter's `CanKitRegistration.Register()` before first using `CanBus` or `CanRegistry`. This is the case when you reference an adapter DLL or project directly (`ProjectReference`), use `packages.config`, or build in a language other than C#. The same applies if you turn generated registration off by setting the `CanKitAutoRegister` MSBuild property to `false`.
 
 ## 2) Install Drivers / Native Runtimes
 
@@ -101,6 +103,20 @@ Notes:
 - SocketCAN: kernel can_raw filters (mask-based) for standard/extended IDs.
 - ZLG: without software fallback, a single rule type (mask OR range) per channel; some models limit rule count.
 - Virtual: software filter only.
+
+Bus usage estimation is also available for classical CAN buses without hardware counters. It is opt-in:
+
+```csharp
+var bus = CanBus.Open("socketcan://can0", cfg => cfg
+    .Baud(500_000)
+    .SoftwareFeaturesFallBack(CanKit.Core.Definitions.CanFeature.BusUsage));
+
+float usage = bus.BusUsage();
+// "software" when the estimator is active
+var source = bus.Options.Capabilities.Custom["bus_usage_source"];
+```
+
+The estimator counts non-echo RX frames and TX frames accepted through the bus over a one-second sliding window. It includes dynamic bit stuffing and CRC bits. Hardware-filtered traffic, error frames, unsuccessful transmissions, and traffic on other nodes that is not observed by this bus are not included. The result is guidance rather than a hardware measurement. A resolvable classical CAN bitrate is required.
 
 ## 6) Periodic Transmit
 
