@@ -12,8 +12,13 @@ public class USBCANEProvider(DeviceType deviceType) : ZlgCanProvider
     public override DeviceType DeviceType => deviceType;
 
     public override CanFeature StaticFeatures => base.StaticFeatures |
-                                                 CanFeature.CyclicTx |
-                                                 CanFeature.RangeFilter;
+                                                 CanFeature.RangeFilter |
+                                                 (SupportsHardwareCyclicTx ? CanFeature.CyclicTx : (CanFeature)0);
+
+    private bool SupportsHardwareCyclicTx =>
+        (ZlgDeviceKind)((ZlgDeviceType)deviceType).Code is ZlgDeviceKind.ZCAN_USBCAN_2E_U or
+            ZlgDeviceKind.ZCAN_USBCAN_4E_U or
+            ZlgDeviceKind.ZCAN_USBCAN_8E_U;
 
 }
 
