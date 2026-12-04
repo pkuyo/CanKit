@@ -71,12 +71,13 @@ public class ZlgCanMergeTransceiver : ITransceiver
         var buf = pool.Rent(ZLGCAN.BATCH_COUNT);
         try
         {
-            var stopWatch = new Stopwatch();
+            var stopWatch = Stopwatch.StartNew();
             while (count > 0)
             {
-                var remaining = timeOut - (int)stopWatch.Elapsed.TotalMilliseconds;
-                if (timeOut == -1)
-                    remaining = -1;
+                // -1 waits forever; an expired budget must not turn into that sentinel.
+                var remaining = timeOut < 0
+                    ? -1
+                    : (int)Math.Max(0L, timeOut - stopWatch.ElapsedMilliseconds);
                 var rec = 0;
                 rec = (int)ZLGCAN.ZCAN_ReceiveData(canBus.Handle.DeviceHandle, buf,
                     Math.Min(ZLGCAN.BATCH_COUNT, (uint)count), remaining);
