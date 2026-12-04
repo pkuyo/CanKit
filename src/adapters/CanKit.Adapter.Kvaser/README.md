@@ -79,6 +79,8 @@ foreach (var ep in BusEndpointEntry.Enumerate("kvaser"))
 ## Notes
 
 - Bit timing and FD support depend on the device and CANlib capabilities.
+- With `EnableErrorInfo()`, HW/SW receive overruns flagged by CANlib are reported via `ErrorFrameReceived` (`ControllerStatus.RxOverflow`). Each report is a loss indication, not a lost-frame count.
+- After a native receive failure, dispose the bus and open a new one; `Reset()` does not restart reception.
 
 ## Controller status
 

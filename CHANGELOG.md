@@ -4,12 +4,19 @@
 
 ### Added
 
+* Kvaser reports native HW/SW receive-overrun indications through `ErrorFrameReceived` even when they accompany ordinary Classic CAN or CAN FD data. The data frame is preserved and an error frame carrying overrun flags generates one diagnostic.
 * Kvaser CANlib adapter binds `canlib32` (Windows, stdcall) and `libcanlib.so` (Linux, cdecl), including cdecl notify callbacks on Linux. Opening on Linux no longer depends on the Windows `canlib32` ABI. Fake builds are unchanged.
 * Vendor adapters wrap a missing or wrong-bitness native library (`DllNotFoundException` / `BadImageFormatException`) at the first Open/constructor native call as adapter-specific `CanNativeCallException` types, with `CanKitErrorCode.NativeLibraryNotFound`, the original exception retained, and a message that names the DLL and the vendor runtime. Fake builds are unchanged.
 * CanKit packages support trimming and NativeAOT. Adapter registration calls are generated at build time from the referenced adapter packages, so applications no longer root whole CanKit assemblies. Setting the `CanKitAutoRegister` MSBuild property to `false` turns this off; see [Getting Started](docs/getting-started.md).
 
+### Changed
+
+* All Kvaser error-frame diagnostics now report `Direction = Rx`, native message flags in `RawErrorCode`, and the read timestamp in `DeviceTimeSpan` (previously `Unknown`, zero, and null). Overrun-bearing error frames use `Type = Controller` instead of `Unknown`. Kvaser transceiver receive iterators emit diagnostics during enumeration, before the carrying frame is yielded and before software filtering; existing subscribers can observe these metadata and ordering changes.
+* Native status failures from optional Kvaser diagnostic counter queries now leave `ErrorCounters = null` instead of faulting the receive loop. Overrun flags and data delivery are preserved; read completion racing with disposal is treated as cancellation. Failures of the actual receive operation retain their existing failure handling.
+
 ### Fixed
 
+* Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * PCAN now reports `ErrActive` for an explicit normal controller status, `ErrWarning` for both `BusLight` and `BusWarning`, and `Unknown` for unrecognized status errors. Kvaser reports `Unknown` when its controller-status query fails, so unavailable status cannot be mistaken for recovery.
 * Vector reports `Unknown` before its first chip-state event and for unrecognized chip states (classical CAN and CAN FD). SocketCAN reports `Unknown` for stopped, sleeping, or unrecognized states. ZLG reports `Unknown` for diagnostics without controller fault evidence, including empty diagnostics; these are not proof of error-active operation or bus-off recovery.
 * ControlCAN periodic `Stop` and `Dispose` retain retry state and their reserved index after a failed hardware disable, log the failure, and release the index only once after successful disposal.
