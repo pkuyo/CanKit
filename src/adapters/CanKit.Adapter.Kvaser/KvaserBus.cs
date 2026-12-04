@@ -106,12 +106,12 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
                 SetSilentMode(_handle);
 
             var st = Canlib.canBusOn(_handle);
-            CanKitLogger.LogInformation("PCAN: Initialize succeeded.");
             if (st != Canlib.canStatus.canOK)
             {
                 Canlib.canClose(_handle);
                 throw new CanBusCreationException($"Kvaser canBusOn failed: {st}");
             }
+            CanKitLogger.LogInformation("Kvaser: Initialize succeeded.");
 
             // Apply initial options
             ApplyConfig(options);
