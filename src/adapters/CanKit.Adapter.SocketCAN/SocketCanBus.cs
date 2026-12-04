@@ -71,6 +71,7 @@ public sealed class SocketCanBus : ICanBus<SocketCanBusRtConfigurator>, IOwnersh
             },
             raiseFault: ex =>
             {
+                _asyncRx.Complete(ex);
                 try { var snap = Volatile.Read(ref FaultOccurred); snap?.Invoke(this, ex); } catch { /*ignore*/  }
             },
             stopBackground: () =>
@@ -857,6 +858,7 @@ public sealed class SocketCanBus : ICanBus<SocketCanBusRtConfigurator>, IOwnersh
         catch (Exception ex)
         {
             // 非预期异常：记录日志，通知故障并退出循环
+            _asyncRx.Complete(ex);
             _exceptions.Report(
                 ex,
                 CanExceptionSource.BackgroundLoop,

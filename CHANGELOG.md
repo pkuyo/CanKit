@@ -16,6 +16,7 @@
 
 ### Fixed
 
+* Async receives on hardware adapters now keep the original terminal receive failure visible to later readers instead of waiting indefinitely (#99). A partial batch already collected is returned before the failure is surfaced by the next read. Recoverable notifications do not close the receive queue.
 * Kvaser applies `TimerScaleMicroseconds` with a direct `canIoCtl(canIOCTL_SET_TIMER_SCALE)` call instead of reflection, so the setting survives trimming and NativeAOT. A failing call is logged as a warning instead of being silently skipped.
 * Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * PCAN now reports `ErrActive` for an explicit normal controller status, `ErrWarning` for both `BusLight` and `BusWarning`, and `Unknown` for unrecognized status errors. Kvaser reports `Unknown` when its controller-status query fails, so unavailable status cannot be mistaken for recovery.

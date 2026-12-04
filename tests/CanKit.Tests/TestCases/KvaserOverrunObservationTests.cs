@@ -462,12 +462,12 @@ public class KvaserOverrunObservationTests
         bus.Reset();
         Canlib.GetNotificationMask(bus.Handle).Should().Be(0, "Reset does not restart the stopped receiver");
         Canlib.InjectReceiveFrame(bus.Handle, 0x321, new byte[] { 2 }, 0);
-        using var cancelLaterRead = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var laterRead = bus.ReceiveAsync(1, -1, cancelLaterRead.Token);
-        await Task.Delay(25, TestContext.Current.CancellationToken);
-        laterRead.IsCompleted.Should().BeFalse("the earlier exception was a one-shot notification");
-        cancelLaterRead.Cancel();
-        (await laterRead).Should().BeEmpty();
+        var token = TestContext.Current.CancellationToken;
+        Func<Task> laterRead = () => CompleteWithin(bus.ReceiveAsync(1, -1, token));
+        (await laterRead.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(failure);
+        await using var stream = bus.GetFramesAsync(token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        Func<Task> laterStream = () => CompleteWithin(stream.MoveNextAsync().AsTask());
+        (await laterStream.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(failure);
 
         bus.Dispose();
         using var reopened = Open(fd);
