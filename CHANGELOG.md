@@ -16,6 +16,7 @@
 
 ### Fixed
 
+* Kvaser applies `TimerScaleMicroseconds` with a direct `canIoCtl(canIOCTL_SET_TIMER_SCALE)` call instead of reflection, so the setting survives trimming and NativeAOT. A failing call is logged as a warning instead of being silently skipped.
 * Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * PCAN now reports `ErrActive` for an explicit normal controller status, `ErrWarning` for both `BusLight` and `BusWarning`, and `Unknown` for unrecognized status errors. Kvaser reports `Unknown` when its controller-status query fails, so unavailable status cannot be mistaken for recovery.
 * Vector reports `Unknown` before its first chip-state event and for unrecognized chip states (classical CAN and CAN FD). SocketCAN reports `Unknown` for stopped, sleeping, or unrecognized states. ZLG reports `Unknown` for diagnostics without controller fault evidence, including empty diagnostics; these are not proof of error-active operation or bus-off recovery.
