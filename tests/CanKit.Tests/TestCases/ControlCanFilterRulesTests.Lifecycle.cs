@@ -308,6 +308,29 @@ public partial class ControlCanFilterRulesTests
         }
     }
 
+    [Fact]
+    public async Task Receive_After_Terminal_Fault_Cleanup_Reports_The_Original_Error()
+    {
+        using (CanBus.Open(RangeTx, cfg => Configure(cfg))) { }
+        using var allowFault = new ManualResetEventSlim();
+        var token = TestContext.Current.CancellationToken;
+        var prepared = ControlCanEndpoint.Prepare(CanEndpoint.Parse(RangeRx), cfg => Configure(cfg));
+        using var device = prepared.Provider.Factory.CreateDevice(prepared.DeviceOptions);
+        using var rx = (ControlCanBus)prepared.Provider.Factory.CreateBus(device, prepared.BusOptions,
+            new FaultingTransceiver(() => allowFault.Wait(TimeSpan.FromSeconds(5), token)), prepared.Provider);
+        var pending = rx.ReceiveAsync(1, -1, token);
+        allowFault.Set();
+
+        Func<Task> firstRead = () => pending;
+        var error = (await firstRead.Should().ThrowAsync<InvalidOperationException>()).Which;
+        WaitForChannelCleanup(rx);
+        Func<Task> laterRead = () => rx.ReceiveAsync(1, 0, token);
+        (await laterRead.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(error);
+        await using var stream = rx.GetFramesAsync(token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        Func<Task> laterStream = () => stream.MoveNextAsync().AsTask();
+        (await laterStream.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(error);
+    }
+
     private sealed class FaultingTransceiver(Action? beforeFault = null) : ITransceiver
     {
         public IEnumerable<CanReceiveData> Receive(ICanBus<IBusRTOptionsConfigurator> bus, int count = 1, int timeOut = 0)

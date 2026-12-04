@@ -90,6 +90,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
             },
             raiseFault: ex =>
             {
+                _asyncRx.Complete(ex);
                 Interlocked.CompareExchange(ref _startupFailure, ex, null);
                 try { var snap = Volatile.Read(ref FaultOccurred); snap?.Invoke(this, ex); } catch { /*ignore*/  }
             },
@@ -341,14 +342,14 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
 
     public async Task<IReadOnlyList<CanReceiveData>> ReceiveAsync(int count = 1, int timeOut = 0, CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
+        ThrowIfDisposedUnlessReceiveFaulted();
         if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
         return await _asyncRx.ReceiveBatchAsync(count, timeOut, cancellationToken).ConfigureAwait(false);
     }
 
     public async IAsyncEnumerable<CanReceiveData> GetFramesAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
+        ThrowIfDisposedUnlessReceiveFaulted();
         await foreach (var item in _asyncRx.ReadAllAsync(cancellationToken))
             yield return item;
     }
@@ -511,6 +512,12 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         if (Volatile.Read(ref _disposeRequested) != 0) throw new CanBusDisposedException();
     }
 
+    private void ThrowIfDisposedUnlessReceiveFaulted()
+    {
+        if (Volatile.Read(ref _startupFailure) == null)
+            ThrowIfDisposed();
+    }
+
     internal NativeOperation EnterNativeOperation()
     {
         lock (_lifecycleGate)
@@ -618,6 +625,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         catch (Exception ex)
         {
             // 非预期异常：记录日志，通知故障并退出循环
+            _asyncRx.Complete(ex);
             _exceptions.Report(
                 ex,
                 CanExceptionSource.BackgroundLoop,

@@ -67,6 +67,71 @@ public class AsyncFramePipeTests
         (await receive.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task Buffered_Batch_Is_Returned_Before_Terminal_Error(int timeout)
+    {
+        var pipe = new AsyncFramePipe<int>();
+        var failure = new InvalidOperationException("Terminal receive failure");
+        var token = TestContext.Current.CancellationToken;
+        pipe.Publish(42);
+        pipe.Complete(failure);
+        pipe.Complete();
+
+        var batch = await pipe.ReceiveBatchAsync(2, timeout, token).WithinTwoSeconds();
+        batch.Should().Equal(42);
+        Func<Task> read = () => pipe.ReceiveBatchAsync(1, timeout, token);
+        (await read.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task Completion_Keeps_The_First_Error_Despite_Later_Faults_And_Disposal()
+    {
+        var pipe = new AsyncFramePipe<int>();
+        var first = new InvalidOperationException("First terminal error");
+        pipe.Complete(first);
+        pipe.ExceptionOccured(new InvalidOperationException("Later notification"));
+        pipe.Complete(new InvalidOperationException("Later terminal error"));
+        pipe.Complete();
+
+        Func<Task> read = () => pipe.ReceiveBatchAsync(1, -1, TestContext.Current.CancellationToken).WithinTwoSeconds();
+        (await read.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public async Task Buffered_Stream_Drains_Before_Terminal_Error()
+    {
+        var pipe = new AsyncFramePipe<int>();
+        var failure = new InvalidOperationException("Terminal receive failure");
+        pipe.Publish(42);
+        pipe.Complete(failure);
+
+        await using var reader = pipe.ReadAllAsync(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        (await reader.MoveNextAsync()).Should().BeTrue();
+        reader.Current.Should().Be(42);
+        Func<Task> next = () => reader.MoveNextAsync().AsTask();
+        (await next.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task Recoverable_Fault_Does_Not_Close_The_Pipe_Or_Steal_The_Next_Frame()
+    {
+        var pipe = new AsyncFramePipe<int>();
+        var failure = new InvalidOperationException("Transient receive notification");
+        var token = TestContext.Current.CancellationToken;
+        var pending = pipe.ReceiveBatchAsync(1, -1, token);
+        pending.IsCompleted.Should().BeFalse();
+        pipe.ExceptionOccured(failure);
+
+        Func<Task> firstRead = () => pending.WithinTwoSeconds();
+        (await firstRead.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+
+        pipe.Publish(42);
+        var later = await pipe.ReceiveBatchAsync(1, -1, token).WithinTwoSeconds();
+        later.Should().Equal(42);
+    }
+
     [Fact]
     public async Task Pending_Infinite_ReceiveBatch_Returns_What_It_Has_After_Complete()
     {
