@@ -128,6 +128,14 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
         }
     }
 
+    /// <inheritdoc />
+    public event EventHandler<Exception>? Faulted
+    {
+        // Native scheduling has no software transmit worker to report faults.
+        add { }
+        remove { }
+    }
+
     public event EventHandler? Completed
     {
         add
