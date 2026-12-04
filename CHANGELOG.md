@@ -11,6 +11,7 @@
 
 ### Changed
 
+* CAN receive records and diagnostics from built-in adapters now report `SystemTimestamp` in UTC instead of local time (#17). Explicitly supplied timestamps and device times are unchanged. Use `ToLocalTime()` if displaying local time.
 * All Kvaser error-frame diagnostics now report `Direction = Rx`, native message flags in `RawErrorCode`, and the read timestamp in `DeviceTimeSpan` (previously `Unknown`, zero, and null). Overrun-bearing error frames use `Type = Controller` instead of `Unknown`. Kvaser transceiver receive iterators emit diagnostics during enumeration, before the carrying frame is yielded and before software filtering; existing subscribers can observe these metadata and ordering changes.
 * Native status failures from optional Kvaser diagnostic counter queries now leave `ErrorCounters = null` instead of faulting the receive loop. Overrun flags and data delivery are preserved; read completion racing with disposal is treated as cancellation. Failures of the actual receive operation retain their existing failure handling.
 
