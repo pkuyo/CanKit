@@ -195,6 +195,13 @@ public sealed class VectorClassicTransceiver : IVectorTransceiver
     private static unsafe (CanReceiveData? receiveData, ICanErrorInfo? errorInfo)
         BuildReceiveData(in VxlApi.XLcanMsg msg, ICanBus bus, bool recEcho, bool isEcho, TimeSpan timeSpan)
     {
+        // Own transmissions are only surfaced (as echo frames) when echo mode is enabled. Drop them
+        // before renting a payload buffer; error frames are still reported.
+        if (isEcho && !recEcho && (msg.Flags & VxlApi.XL_CAN_RXMSG_FLAG_EF) == 0)
+        {
+            return (null, null);
+        }
+
         var dlc = msg.Dlc;
         if (dlc > 8) dlc = 8; // classic CAN payload upper bound
 
@@ -233,12 +240,6 @@ public sealed class VectorClassicTransceiver : IVectorTransceiver
                 errFrame);
 
             return (null, errInfo);
-        }
-
-        // Own transmissions are only surfaced (as echo frames) when echo mode is enabled.
-        if (isEcho && !recEcho)
-        {
-            return (null, null);
         }
 
         var frame = CanFrame.Classic((int)(msg.Id & 0x1FFFFFFF), payload, isExtended,
