@@ -235,7 +235,8 @@ public sealed class VectorClassicTransceiver : IVectorTransceiver
             return (null, errInfo);
         }
 
-        if (recEcho && isEcho)
+        // Own transmissions are only surfaced (as echo frames) when echo mode is enabled.
+        if (isEcho && !recEcho)
         {
             return (null, null);
         }
