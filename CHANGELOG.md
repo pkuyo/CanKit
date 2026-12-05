@@ -16,6 +16,7 @@
 
 ### Fixed
 
+* Vector echo mode: the Classic transceiver dropped transmit acknowledgements when echo was enabled and passed them on as echo frames when it was disabled. The FD transceiver also discarded the `TX_OK` echo it had decoded. With `ChannelWorkMode.Echo`, own transmissions are now delivered with `IsEcho = true` on both; otherwise they are dropped. Not yet verified against XL driver hardware.
 * Kvaser applies `TimerScaleMicroseconds` with a direct `canIoCtl(canIOCTL_SET_TIMER_SCALE)` call instead of reflection, so the setting survives trimming and NativeAOT. A failing call is logged as a warning instead of being silently skipped.
 * Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * PCAN now reports `ErrActive` for an explicit normal controller status, `ErrWarning` for both `BusLight` and `BusWarning`, and `Unknown` for unrecognized status errors. Kvaser reports `Unknown` when its controller-status query fails, so unavailable status cannot be mistaken for recovery.
