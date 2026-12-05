@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.SPI;
 using CanKit.Abstractions.SPI.Common;
 using CanKit.Abstractions.SPI.Registry.Core.Endpoints;
@@ -34,13 +35,23 @@ public static class ZlgCan
         configure?.Invoke((ZlgBusInitConfigurator)chCfg);
         chCfg.UseChannelIndex(channelIndex);
 
-        var transceiver = provider.Factory.CreateTransceivers(device.Options, chCfg);
-        if (transceiver == null)
-            throw new CanFactoryException(CanKitErrorCode.TransceiverMismatch, $"Factory '{provider.Factory.GetType().FullName}' returned null transceiver.");
-
-        var channel = provider.Factory.CreateBus(device, chOpt, transceiver, provider);
-        if (channel == null)
-            throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null channel.");
+        ICanBus channel;
+        try
+        {
+            var transceiver = provider.Factory.CreateTransceivers(device.Options, chCfg);
+            if (transceiver == null)
+                throw new CanFactoryException(CanKitErrorCode.TransceiverMismatch, $"Factory '{provider.Factory.GetType().FullName}' returned null transceiver.");
+            channel = provider.Factory.CreateBus(device, chOpt, transceiver, provider);
+            if (channel == null)
+                throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null channel.");
+        }
+        catch
+        {
+            // The bus was not created (for example its channel is already open), so nothing
+            // else will give the device lease back.
+            lease.Dispose();
+            throw;
+        }
 
         if (channel is IOwnership own)
             own.AttachOwner(lease);

@@ -30,8 +30,7 @@ namespace CanKit.Adapter.ZLG
     {
         private readonly HashSet<int> _autoSendIndexes = new();
         private readonly HashSet<ZlgPeriodicTx> _periodicTransmits = new();
-        private readonly ChannelSlot _channel;
-        private readonly bool _registered;
+        private readonly ZlgCanDevice _device;
         private int _disposeEntered;
         private readonly object _autoSendGate = new();
 
@@ -95,160 +94,111 @@ namespace CanKit.Adapter.ZLG
                     try { _asyncRx.ExceptionOccured(ex); } catch { /*ignore*/ }
                 });
             CanKitLogger.LogInformation($"ZLG: Initializing channel '{Options.ChannelName?? Options.ChannelIndex.ToString()}', Mode={Options.ProtocolMode}...");
-            _channel = ChannelSlot.Acquire(_devicePtr + "|" + options.ChannelIndex);
+            _device = device;
+            device.AcquireChannel(options.ChannelIndex);
             try
             {
-                // Opening and the last close of one native channel must not interleave: a close
-                // that still sees itself as the last user would reset the channel this bus has
-                // just started.
-                lock (_channel)
+                ApplyConfig(options);
+
+                /*
+                if (ZLGCAN.ZCAN_GetDeviceInf(_devicePtr, out var deviceInfo) == ZlgErr.StatusOk)
                 {
-                    ApplyConfig(options);
-
-                    /*
-                    if (ZLGCAN.ZCAN_GetDeviceInf(_devicePtr, out var deviceInfo) == ZlgErr.StatusOk)
+                    if (deviceInfo.can_Num >= options.ChannelIndex)
                     {
-                        if (deviceInfo.can_Num >= options.ChannelIndex)
-                        {
-                        }
                     }
-                    */
-                    ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG config = new ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG
-                    {
-                        can_type = options.ProtocolMode == CanProtocolMode.Can20 ? 0U : 1U,
-                    };
-                    if (device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_100U ||
-                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_200U ||
-                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_400U ||
-                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_800U ||
-                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_MINI)
-                    {
-                        config.can_type = 1U;
-                    }
-                    CanKitLogger.LogInformation($"ZLG: Initializing on '{options.ChannelIndex}', Mode={options.ProtocolMode}, Features={Options.Features}");
-                    uint accCode = 0;
-                    uint accMask = 0xffffffff;
-                    byte filterIdType = 0;
-                    if (options.Filter.FilterRules.Count > 0)
-                    {
-                        if (options.Filter.FilterRules[0] is FilterRule.Mask mask)
-                        {
-                            accCode = mask.AccCode;
-                            accMask = mask.AccMask;
-                            filterIdType = (byte)mask.FilterIdType;
-                        }
-                    }
-
-                    // `config.config` is a union: only the member selected by can_type may be written,
-                    // because filter/mode sit at different offsets in the two views.
-                    if (config.can_type == 0U)
-                    {
-                        config.config.can.acc_code = accCode;
-                        config.config.can.acc_mask = accMask;
-                        config.config.can.filter = filterIdType;
-                        // The USBCAN-xE-U family only defines 0 (normal) and 1 (listen-only) here.
-                        config.config.can.mode = IsXeUFamily
-                            ? (options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0)
-                            : (byte)options.WorkMode;
-                    }
-                    else
-                    {
-                        config.config.canfd.acc_code = accCode;
-                        config.config.canfd.acc_mask = accMask;
-                        config.config.canfd.filter = filterIdType;
-                        // canfd.mode only defines 0 (normal) and 1 (listen-only). Echo is requested per
-                        // frame through transmit_type and must not leak into this field.
-                        config.config.canfd.mode = options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0;
-                    }
-
-
-                    var handle = ZLGCAN.ZCAN_InitCAN(device.NativeHandler, (uint)Options.ChannelIndex, ref config);
-                    handle.SetDevice(device.NativeHandler.DangerousGetHandle());
-                    _handle = handle;
-                    NativeHandle = new BusNativeHandle(_handle.DangerousGetHandle());
-                    ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
-                    CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
-
-                    // The documented USBCAN-xE-U sequence goes straight from ZCAN_InitCAN to
-                    // ZCAN_StartCAN, so the channel is not reset in between on those devices.
-                    if (!IsXeUFamily)
-                    {
-                        try
-                        {
-                            Reset();
-                        }
-                        catch { /*ignore*/ }
-                    }
-
-                    ApplyConfigAfterInit(options);
-
-                    ZlgErr.ThrowIfError(ZLGCAN.ZCAN_StartCAN(_handle), nameof(ZLGCAN.ZCAN_StartCAN), _handle);
-
-                    // Drop periodic send tables left over from an earlier session. This runs after
-                    // ZCAN_StartCAN because setting the property before ZCAN_InitCAN makes the start
-                    // fail on classic devices. It is skipped for USBCAN-xE-U: on a USBCAN-2E-U the
-                    // channel neither sent nor received after this call, even when placed after the start.
-                    if (!IsXeUFamily)
-                    {
-                        TryClearAutoSend(options.ChannelIndex);
-                    }
-                    _transceiver = transceiver;
-                    CanKitLogger.LogDebug("ZLG: Initial options applied.");
-                    _channel.Users++;
-                    _registered = true;
                 }
+                */
+                ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG config = new ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG
+                {
+                    can_type = options.ProtocolMode == CanProtocolMode.Can20 ? 0U : 1U,
+                };
+                if (device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_100U ||
+                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_200U ||
+                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_400U ||
+                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_800U ||
+                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_MINI)
+                {
+                    config.can_type = 1U;
+                }
+                CanKitLogger.LogInformation($"ZLG: Initializing on '{options.ChannelIndex}', Mode={options.ProtocolMode}, Features={Options.Features}");
+                uint accCode = 0;
+                uint accMask = 0xffffffff;
+                byte filterIdType = 0;
+                if (options.Filter.FilterRules.Count > 0)
+                {
+                    if (options.Filter.FilterRules[0] is FilterRule.Mask mask)
+                    {
+                        accCode = mask.AccCode;
+                        accMask = mask.AccMask;
+                        filterIdType = (byte)mask.FilterIdType;
+                    }
+                }
+
+                // `config.config` is a union: only the member selected by can_type may be written,
+                // because filter/mode sit at different offsets in the two views.
+                if (config.can_type == 0U)
+                {
+                    config.config.can.acc_code = accCode;
+                    config.config.can.acc_mask = accMask;
+                    config.config.can.filter = filterIdType;
+                    // The USBCAN-xE-U family only defines 0 (normal) and 1 (listen-only) here.
+                    config.config.can.mode = IsXeUFamily
+                        ? (options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0)
+                        : (byte)options.WorkMode;
+                }
+                else
+                {
+                    config.config.canfd.acc_code = accCode;
+                    config.config.canfd.acc_mask = accMask;
+                    config.config.canfd.filter = filterIdType;
+                    // canfd.mode only defines 0 (normal) and 1 (listen-only). Echo is requested per
+                    // frame through transmit_type and must not leak into this field.
+                    config.config.canfd.mode = options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0;
+                }
+
+
+                var handle = ZLGCAN.ZCAN_InitCAN(device.NativeHandler, (uint)Options.ChannelIndex, ref config);
+                handle.SetDevice(device.NativeHandler.DangerousGetHandle());
+                _handle = handle;
+                NativeHandle = new BusNativeHandle(_handle.DangerousGetHandle());
+                ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
+                CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
+
+                // The documented USBCAN-xE-U sequence goes straight from ZCAN_InitCAN to
+                // ZCAN_StartCAN, so the channel is not reset in between on those devices.
+                if (!IsXeUFamily)
+                {
+                    try
+                    {
+                        Reset();
+                    }
+                    catch { /*ignore*/ }
+                }
+
+                ApplyConfigAfterInit(options);
+
+                ZlgErr.ThrowIfError(ZLGCAN.ZCAN_StartCAN(_handle), nameof(ZLGCAN.ZCAN_StartCAN), _handle);
+
+                // Drop periodic send tables left over from an earlier session. This runs after
+                // ZCAN_StartCAN because setting the property before ZCAN_InitCAN makes the start
+                // fail on classic devices. It is skipped for USBCAN-xE-U: on a USBCAN-2E-U the
+                // channel neither sent nor received after this call, even when placed after the start.
+                if (!IsXeUFamily)
+                {
+                    TryClearAutoSend(options.ChannelIndex);
+                }
+                _transceiver = transceiver;
+                CanKitLogger.LogDebug("ZLG: Initial options applied.");
 
                 StartReceiveLoop();
             }
             catch (Exception ex)
             {
-                // A constructor that throws is never disposed, so give the channel slot back here.
-                lock (_channel)
-                {
-                    if (_registered) _channel.Users--;
-                }
-                _channel.Release();
+                // A constructor that throws is never disposed, so give the channel back here.
+                device.ReleaseChannel(options.ChannelIndex);
                 if (NativeLibraryLoad.IsFailure(ex))
                     throw ZlgCanException.NativeLibraryNotFound("Open", ex);
                 throw;
-            }
-        }
-
-        // Shared state of one native channel. Opening the same endpoint twice yields two buses
-        // on one channel; the slot is their common lock and counts how many of them are open.
-        private sealed class ChannelSlot
-        {
-            private static readonly Dictionary<string, ChannelSlot> Slots = new();
-            private readonly string _key;
-            private int _holders;
-
-            private ChannelSlot(string key) => _key = key;
-
-            // Buses that completed their open sequence. Guarded by locking the slot.
-            public int Users;
-
-            public static ChannelSlot Acquire(string key)
-            {
-                lock (Slots)
-                {
-                    if (!Slots.TryGetValue(key, out var slot))
-                    {
-                        slot = new ChannelSlot(key);
-                        Slots[key] = slot;
-                    }
-                    slot._holders++;
-                    return slot;
-                }
-            }
-
-            // The slot stays registered while any bus holds it, including one that is still
-            // opening, so all of them keep locking the same object.
-            public void Release()
-            {
-                lock (Slots)
-                {
-                    if (--_holders == 0) Slots.Remove(_key);
-                }
             }
         }
 
@@ -491,7 +441,7 @@ namespace CanKit.Adapter.ZLG
             finally
             {
                 // Everything below must run even if stopping the loop or a log handler threw:
-                // otherwise the channel would stay on the bus and its slot would never be freed.
+                // otherwise the channel would stay on the bus and could never be opened again.
                 try
                 {
                     ReleaseChannel();
@@ -510,21 +460,14 @@ namespace CanKit.Adapter.ZLG
             try
             {
                 // Reset() cannot be used here: the bus is already marked as disposed, so it would
-                // throw before reaching the driver and the channel would stay on the bus. A reset
-                // channel needs ZCAN_StartCAN again, so it is left alone while another bus still
-                // uses it.
-                lock (_channel)
-                {
-                    if (--_channel.Users == 0)
-                    {
-                        var status = ZLGCAN.ZCAN_ResetCAN(_handle);
-                        if (status != ZlgErr.StatusOk) failedStatus = status;
-                    }
-                }
+                // throw before reaching the driver and the channel would stay on the bus.
+                var status = ZLGCAN.ZCAN_ResetCAN(_handle);
+                if (status != ZlgErr.StatusOk) failedStatus = status;
             }
             finally
             {
-                _channel.Release();
+                // Only after the reset, so a new bus never starts on a channel this one still resets.
+                _device.ReleaseChannel(Options.ChannelIndex);
             }
 
             if (failedStatus is not null)

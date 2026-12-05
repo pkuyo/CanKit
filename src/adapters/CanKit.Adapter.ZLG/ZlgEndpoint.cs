@@ -72,13 +72,23 @@ internal static class ZlgEndpoint
             return d;
         });
 
-        var transceiver = provider.Factory.CreateTransceivers(device.Options, chCfg);
-        if (transceiver == null)
-            throw new CanFactoryException(CanKitErrorCode.TransceiverMismatch, $"Factory '{provider.Factory.GetType().FullName}' returned null transceiver.");
-
-        var channel = provider.Factory.CreateBus(device, chOpt, transceiver, provider);
-        if (channel == null)
-            throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null channel.");
+        ICanBus channel;
+        try
+        {
+            var transceiver = provider.Factory.CreateTransceivers(device.Options, chCfg);
+            if (transceiver == null)
+                throw new CanFactoryException(CanKitErrorCode.TransceiverMismatch, $"Factory '{provider.Factory.GetType().FullName}' returned null transceiver.");
+            channel = provider.Factory.CreateBus(device, chOpt, transceiver, provider);
+            if (channel == null)
+                throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null channel.");
+        }
+        catch
+        {
+            // The bus was not created (for example its channel is already open), so nothing
+            // else will give the device lease back.
+            lease.Dispose();
+            throw;
+        }
 
         if (channel is IOwnership own)
             own.AttachOwner(lease);
