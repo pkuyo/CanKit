@@ -4,6 +4,7 @@ using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Core;
+using CanKit.Tests.Utils;
 using FluentAssertions;
 using Xunit;
 
@@ -75,6 +76,29 @@ public class VectorEchoTests
         var frame = received.Should().ContainSingle().Which;
         frame.IsEcho.Should().BeFalse();
         frame.CanFrame.ID.Should().Be(0x200);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dropped_Acknowledgements_Do_Not_Leak_Pooled_Buffers(bool fd)
+    {
+        var allocator = new CountingBufferAllocator();
+        using var peer = CanBus.Open(EndpointB, cfg => Configure(cfg, fd, ChannelWorkMode.Normal));
+        using var bus = CanBus.Open(EndpointA, cfg =>
+        {
+            Configure(cfg, fd, ChannelWorkMode.Normal);
+            cfg.BufferAllocator(allocator);
+        });
+
+        bus.Transmit(CanFrame.Classic(0x100, new byte[] { 0xA })).Should().Be(1);
+        peer.Transmit(CanFrame.Classic(0x200, new byte[] { 0xB })).Should().Be(1);
+
+        var received = await bus.ReceiveAsync(1, 2000, TestContext.Current.CancellationToken);
+        received.Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x200);
+        foreach (var data in received) data.CanFrame.Dispose();
+
+        allocator.Outstanding.Should().Be(0, "the acknowledgement of the own frame must not keep a rented buffer");
     }
 
     private static void Configure(IBusInitOptionsConfigurator cfg, bool fd, ChannelWorkMode mode)
