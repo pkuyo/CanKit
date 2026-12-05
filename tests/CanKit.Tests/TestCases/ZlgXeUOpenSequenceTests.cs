@@ -1,6 +1,5 @@
 #if FAKE
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -259,40 +258,6 @@ public class ZlgXeUOpenSequenceTests
         {
             CanKitLogger.Configure(previous);
         }
-    }
-
-    [Fact]
-    public void Empty_Lazy_Sequence_Does_Not_Hide_The_Next_Rejected_Transmit()
-    {
-        const string marker = "transmit accepted no frames";
-        var messages = new List<string>();
-        var handlerField = typeof(CanKitLogger).GetField("_logHandler", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var previous = (Action<CanKitLogEntry>)handlerField.GetValue(null)!;
-        CanKitLogger.Configure(entry =>
-        {
-            if (entry.Message.Contains(marker)) lock (messages) messages.Add(entry.Message);
-        });
-        try
-        {
-            using var bus = CanBus.Open(Endpoint, ConfigureEcho);
-
-            bus.Transmit(NoFrames()).Should().Be(0);
-            lock (messages) messages.Should().BeEmpty("an empty sequence is not a rejected transmit");
-
-            // The fake takes a reset channel off the bus, so this frame is really rejected.
-            bus.Reset();
-            bus.Transmit(new[] { CanFrame.Classic(0x123, new byte[] { 1 }) }).Should().Be(0);
-            lock (messages) messages.Should().ContainSingle();
-        }
-        finally
-        {
-            CanKitLogger.Configure(previous);
-        }
-    }
-
-    private static IEnumerable<CanFrame> NoFrames()
-    {
-        yield break;
     }
 
     private static void ConfigureEcho(IBusInitOptionsConfigurator cfg)

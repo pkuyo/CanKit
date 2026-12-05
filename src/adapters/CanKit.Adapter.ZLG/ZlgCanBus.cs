@@ -50,8 +50,6 @@ namespace CanKit.Adapter.ZLG
 
         private bool _isDisposed;
 
-        private bool _txRejectLogged;
-
         private IDisposable? _owner;
 
         private CancellationTokenSource? _pollCts;
@@ -240,24 +238,6 @@ namespace CanKit.Adapter.ZLG
             }
         }
 
-        // Logs the first rejected transmit of a streak so a channel that opens but cannot send
-        // is visible in the debug log without flooding it.
-        private int TraceTransmit(int accepted, bool hadFrames)
-        {
-            if (accepted > 0)
-            {
-                _txRejectLogged = false;
-            }
-            else if (hadFrames && !_txRejectLogged)
-            {
-                _txRejectLogged = true;
-                CanKitLogger.LogDebug(
-                    $"ZLG: transmit accepted no frames on channel {Options.ChannelIndex} " +
-                    $"(DeviceType={_deviceType}, WorkMode={Options.WorkMode}, Protocol={Options.ProtocolMode}).");
-            }
-            return accepted;
-        }
-
         private void TryClearAutoSend(int channelIndex)
         {
             // Best effort: this only cleans up stale state, so a device that rejects the
@@ -294,36 +274,13 @@ namespace CanKit.Adapter.ZLG
         public int Transmit(IEnumerable<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            if (frames is ICollection<CanFrame> known)
-            {
-                return TraceTransmit(_transceiver.Transmit(this, frames), known.Count > 0);
-            }
-
-            // A lazy sequence only reveals whether it had frames while it is enumerated.
-            var counted = new CountingFrames(frames);
-            return TraceTransmit(_transceiver.Transmit(this, counted), counted.Count > 0);
-        }
-
-        private sealed class CountingFrames(IEnumerable<CanFrame> inner) : IEnumerable<CanFrame>
-        {
-            public int Count { get; private set; }
-
-            public IEnumerator<CanFrame> GetEnumerator()
-            {
-                foreach (var frame in inner)
-                {
-                    Count++;
-                    yield return frame;
-                }
-            }
-
-            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+            return _transceiver.Transmit(this, frames);
         }
 
         public int Transmit(ReadOnlySpan<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            return TraceTransmit(_transceiver.Transmit(this, frames), frames.Length > 0);
+            return _transceiver.Transmit(this, frames);
         }
 
         public int Transmit(CanFrame[] frames, int _ = 0)
@@ -333,7 +290,7 @@ namespace CanKit.Adapter.ZLG
             => Transmit(frames.AsSpan());
 
         public int Transmit(in CanFrame frame)
-            => TraceTransmit(_transceiver.Transmit(this, frame), true);
+            => _transceiver.Transmit(this, frame);
 
         public IPeriodicTx TransmitPeriodic(CanFrame frame, PeriodicTxOptions options)
         {
