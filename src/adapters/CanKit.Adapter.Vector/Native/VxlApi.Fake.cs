@@ -598,7 +598,9 @@ internal static class VxlApi
             var msg = rxEv.TagData.CanRxOkMsg;
             var e = new XLevent
             {
-                Tag = (byte)XLeventType.XL_RECEIVE_MSG,
+                Tag = rxEv.Tag == XL_CAN_EV_TAG_TX_OK
+                    ? (byte)XLeventType.XL_TRANSMIT_MSG
+                    : (byte)XLeventType.XL_RECEIVE_MSG,
                 ChanIndex = rxEv.ChanIndex,
                 TransId = 0,
                 PortHandle = (ushort)portHandle,
@@ -746,6 +748,17 @@ internal static class VxlApi
                 ev.TagData.CanRxOkMsg = rxMsg;
                 target.RxQueue.Enqueue(ev);
                 TrySignal(target.NotificationEvent);
+            }
+
+            // Like the XL driver, acknowledge the transmission on the sender's own queue. The
+            // transceivers decide whether the acknowledgement is surfaced (echo mode) or dropped.
+            if (sender.Active && sender.OutputMode != XL_OUTPUT_MODE_SILENT)
+            {
+                var ack = CreateRxEvent(ChannelIndexFromMask(sender.Mask));
+                ack.Tag = XL_CAN_EV_TAG_TX_OK;
+                ack.TagData.CanTxOkMsg = rxMsg;
+                sender.RxQueue.Enqueue(ack);
+                TrySignal(sender.NotificationEvent);
             }
         }
     }
