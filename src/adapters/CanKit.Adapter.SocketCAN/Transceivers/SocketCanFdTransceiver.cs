@@ -356,7 +356,7 @@ public sealed class SocketCanFdTransceiver : ITransceiver
             }
             bool brs = (buf->flags & Libc.CANFD_BRS) != 0;
             bool esi = (buf->flags & Libc.CANFD_ESI) != 0;
-            bool err = (buf->flags & Libc.CAN_ERR_FLAG) != 0;
+            bool err = (buf->can_id & Libc.CAN_ERR_FLAG) != 0;
             bool ext = (buf->can_id & Libc.CAN_EFF_FLAG) != 0;
             var rawIdFd = (ext)
                 ? (buf->can_id & Libc.CAN_EFF_MASK)
