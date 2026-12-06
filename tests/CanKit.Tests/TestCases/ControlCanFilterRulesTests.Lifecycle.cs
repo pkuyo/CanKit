@@ -320,6 +320,53 @@ public partial class ControlCanFilterRulesTests
         public int Transmit(ICanBus<IBusRTOptionsConfigurator> bus, in CanFrame frame) => throw new NotSupportedException();
     }
 
+    [Fact]
+    public async Task Reset_Restarts_The_Channel_And_Discards_Queued_Frames()
+    {
+        using var rx = CanBus.Open(MaskRx, cfg => Configure(cfg));
+        using var tx = CanBus.Open(MaskTx, cfg => Configure(cfg));
+        tx.Transmit(CanFrame.Classic(0x123, new byte[] { 1 })).Should().Be(1);
+        var warmup = await rx.ReceiveAsync(1, 1000, TestContext.Current.CancellationToken);
+        try
+        {
+            warmup.Select(frame => frame.CanFrame.ID).Should().Equal(0x123);
+        }
+        finally
+        {
+            foreach (var frame in warmup) frame.CanFrame.Dispose();
+        }
+
+        var resetsBefore = (int)InvokeNative("ResetCount", 4U, 2U, 0U)!;
+        var startsBefore = (int)InvokeNative("StartCount", 4U, 2U, 0U)!;
+        InvokeNative("IsStarted", 4U, 2U, 0U).Should().Be(true);
+
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rx.FrameObserved += (_, data) =>
+        {
+            if (data.CanFrame.ID == 0x124) queued.TrySetResult();
+        };
+        tx.Transmit(CanFrame.Classic(0x124, new byte[] { 2 })).Should().Be(1);
+        (await Task.WhenAny(queued.Task, Task.Delay(5000, TestContext.Current.CancellationToken)))
+            .Should().BeSameAs(queued.Task);
+
+        rx.Reset();
+        InvokeNative("ResetCount", 4U, 2U, 0U).Should().Be(resetsBefore + 1);
+        InvokeNative("StartCount", 4U, 2U, 0U).Should().Be(startsBefore + 1);
+        // ResetCAN clears Started; IsStarted can only be true again if StartCAN ran after it.
+        InvokeNative("IsStarted", 4U, 2U, 0U).Should().Be(true);
+
+        tx.Transmit(CanFrame.Classic(0x125, new byte[] { 3 })).Should().Be(1);
+        var received = await rx.ReceiveAsync(8, 1000, TestContext.Current.CancellationToken);
+        try
+        {
+            received.Select(frame => frame.CanFrame.ID).Should().Equal(0x125);
+        }
+        finally
+        {
+            foreach (var frame in received) frame.CanFrame.Dispose();
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
