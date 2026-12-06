@@ -130,7 +130,10 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
             if (CcApi.VCI_InitCAN(_rawDevType, _devIndex, (uint)Options.ChannelIndex, ref cfg) == 0)
                 throw new CanBusCreationException("VCI_InitCAN failed.");
             _channelInitialized = true;
-            Reset();
+            // Public Reset() also restarts the channel. Opening must reset, apply
+            // filters, then start, because some firmware clears range tables on ResetCAN.
+            using (EnterNativeOperation())
+                ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
             ApplyFilterPlan(filterPlan);
             if (CcApi.VCI_StartCAN(_rawDevType, _devIndex, (uint)Options.ChannelIndex) == 0)
                 throw new CanBusCreationException("VCI_StartCAN failed.");
@@ -258,7 +261,16 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
     public void Reset()
     {
         using var operation = EnterNativeOperation();
-        ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
+        lock (_receiveGate)
+        {
+            ThrowIfDisposed();
+            ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
+            // Invalidate queued and in-flight receives before restarting, so a frame
+            // that arrives after StartCAN is not discarded with the pre-reset queue.
+            unchecked { _receiveGeneration++; }
+            DiscardQueuedFrames();
+            ControlCanErr.ThrowIfErr(CcApi.VCI_StartCAN(_rawDevType, _devIndex, CanIndex), "VCI_StartCAN()", this);
+        }
     }
 
     public void ClearBuffer()
