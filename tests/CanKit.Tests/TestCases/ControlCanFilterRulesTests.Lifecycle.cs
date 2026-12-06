@@ -340,10 +340,10 @@ public partial class ControlCanFilterRulesTests
         var startsBefore = (int)InvokeNative("StartCount", 4U, 2U, 0U)!;
         InvokeNative("IsStarted", 4U, 2U, 0U).Should().Be(true);
 
-        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queued = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         rx.FrameObserved += (_, data) =>
         {
-            if (data.CanFrame.ID == 0x124) queued.TrySetResult();
+            if (data.CanFrame.ID == 0x124) queued.TrySetResult(true);
         };
         tx.Transmit(CanFrame.Classic(0x124, new byte[] { 2 })).Should().Be(1);
         (await Task.WhenAny(queued.Task, Task.Delay(5000, TestContext.Current.CancellationToken)))
