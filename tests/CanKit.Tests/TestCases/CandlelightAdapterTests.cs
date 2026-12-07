@@ -664,6 +664,22 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Fact]
+    public void Disposing_Bus_Swallows_Channel_Stop_Failure()
+    {
+        var api = new FakeCandleApi { FailStopChannel = 0 };
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        var bus = NewBus(device, provider, 0);
+
+        Action dispose = bus.Dispose;
+
+        dispose.Should().NotThrow();
+        api.StopCount.Should().Be(1);
+        bus.Dispose();
+        api.StopCount.Should().Be(1);
+    }
+
+    [Fact]
     public void Failed_Open_And_Channel_Start_Release_Native_Resources()
     {
         var provider = new CandlelightProvider();

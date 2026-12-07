@@ -70,7 +70,11 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
         }
         catch
         {
-            if (started) _device.Stop(_channel, this);
+            if (started)
+            {
+                try { _device.Stop(_channel, this); }
+                catch (InvalidOperationException) { }
+            }
             throw;
         }
     }
@@ -311,7 +315,11 @@ public sealed class CandlelightBus : ICanBus<CandlelightBusRtConfigurator>, IOwn
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _incoming.CompleteAdding();
-        try { _device.Stop(_channel, this); }
+        try
+        {
+            try { _device.Stop(_channel, this); }
+            catch (InvalidOperationException) { }
+        }
         finally
         {
             lock (_publishGate)
