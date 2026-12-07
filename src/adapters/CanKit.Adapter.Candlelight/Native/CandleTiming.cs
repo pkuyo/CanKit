@@ -26,7 +26,7 @@ internal static class CandleTiming
                 var divisor = (ulong)bitrate * quanta;
                 var brpDivisor = divisor * capabilities.BrpIncrement;
                 var brp = ((capabilities.Clock + brpDivisor / 2) / brpDivisor) * capabilities.BrpIncrement;
-                if (brp < capabilities.BrpMin || brp > capabilities.BrpMax || brp % capabilities.BrpIncrement != 0)
+                if (brp == 0 || brp < capabilities.BrpMin || brp > capabilities.BrpMax || brp % capabilities.BrpIncrement != 0)
                     continue;
                 var actualDivisor = brp * quanta;
                 var actualBitrate = (capabilities.Clock + actualDivisor / 2) / actualDivisor;
