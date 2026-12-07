@@ -74,7 +74,13 @@ public class ZlgDisposeTests
         rx.Transmit(CanFrame.Classic(0x105, new byte[] { 1 })).Should().Be(1);
         rx.Transmit(CanFrame.Classic(0x106, new byte[] { 2 })).Should().Be(1);
         var token = TestContext.Current.CancellationToken;
-        await poll.WaitAsync(TimeSpan.FromSeconds(5), token);
+        var completed = await Task.WhenAny(poll, Task.Delay(TimeSpan.FromSeconds(5), token));
+        if (completed != poll)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new TimeoutException("The ZLG receive loop did not stop after the terminal fault.");
+        }
+        await poll;
         allocator.Outstanding.Should().Be(1, "the receiver stopped without disposing the queued first frame");
 
         if (dispose)
