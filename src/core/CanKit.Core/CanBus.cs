@@ -95,18 +95,26 @@ public static class CanBus
             throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null can bus.");
         }
 
-        if (channel is not TBus typedBus)
+        try
         {
-            throw new CanBusCreationException($"Factory produced bus type '{channel.GetType().FullName}' which cannot be assigned to '{typeof(TBus).FullName}'.");
-        }
+            if (channel is not TBus typedBus)
+            {
+                throw new CanBusCreationException($"Factory produced bus type '{channel.GetType().FullName}' which cannot be assigned to '{typeof(TBus).FullName}'.");
+            }
 
-        // Attach lifetime so disposing bus also disposes device
-        if (typedBus is IOwnership own)
+            // Attach lifetime so disposing bus also disposes device
+            if (typedBus is IOwnership own)
+            {
+                own.AttachOwner(new DeviceOwner(device));
+            }
+
+            return typedBus;
+        }
+        catch
         {
-            own.AttachOwner(new DeviceOwner(device));
+            channel.Dispose();
+            throw;
         }
-
-        return typedBus;
     }
 
     /// <summary>
