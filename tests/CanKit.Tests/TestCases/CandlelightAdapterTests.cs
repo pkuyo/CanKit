@@ -242,6 +242,25 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Fact]
+    public void Reader_Does_Not_Fault_When_LastError_Is_Cleared_After_Timeout()
+    {
+        using var lastErrorObserved = new ManualResetEventSlim();
+        var api = new FakeCandleApi();
+        api.OnLastError = () =>
+        {
+            api.SetError(0);
+            lastErrorObserved.Set();
+        };
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var bus = NewBus(device, provider, 0);
+
+        lastErrorObserved.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+        bus.Transmit(CanFrame.Classic(0x123)).Should().Be(1);
+        api.Sent.Should().ContainSingle().Which.CanId.Should().Be(0x123);
+    }
+
+    [Fact]
     public async Task Send_Completes_While_Read_Is_Blocked()
     {
         using var readEntered = new ManualResetEventSlim();
@@ -716,6 +735,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public byte? FailStopChannel { get; set; }
         public volatile bool FailRead;
         public Action? OnRead { get; set; }
+        public Action? OnLastError { get; set; }
         public int OpenCount { get; private set; }
         public int CloseCount { get; private set; }
         public int FreeDeviceCount { get; private set; }
@@ -761,6 +781,11 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
             _error = CandleNative.ReadTimeout;
             return false;
         }
-        public int LastError(IntPtr device) => _error;
+        public void SetError(int error) => _error = error;
+        public int LastError(IntPtr device)
+        {
+            OnLastError?.Invoke();
+            return _error;
+        }
     }
 }

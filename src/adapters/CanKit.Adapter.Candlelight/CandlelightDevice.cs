@@ -250,8 +250,12 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                     lock (_gate)
                         _channels.TryGetValue(frame.Channel, out destination);
                 }
-                else if (_api.LastError(_handle) != CandleNative.ReadTimeout)
-                    throw Error(_api, _handle, "read frame");
+                else
+                {
+                    var error = _api.LastError(_handle);
+                    if (error != CandleNative.ReadTimeout && error != 0)
+                        throw Error("read frame", error);
+                }
                 destination?.Enqueue(frame);
             }
         }
@@ -275,5 +279,8 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
     }
 
     private static Exception Error(ICandleApi api, IntPtr device, string operation) =>
-        new InvalidOperationException($"Candle failed to {operation} (error {api.LastError(device)}).");
+        Error(operation, api.LastError(device));
+
+    private static Exception Error(string operation, int error) =>
+        new InvalidOperationException($"Candle failed to {operation} (error {error}).");
 }
