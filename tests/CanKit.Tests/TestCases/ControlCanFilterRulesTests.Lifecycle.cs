@@ -12,6 +12,7 @@ using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Abstractions.SPI.Registry.Core.Endpoints;
 using CanKit.Adapter.ControlCAN;
 using CanKit.Adapter.ControlCAN.Definitions;
+using CanKit.Adapter.ControlCAN.Diagnostics;
 using CanKit.Adapter.ControlCAN.Options;
 using CanKit.Core;
 using CanKit.Core.Definitions;
@@ -36,10 +37,60 @@ public partial class ControlCanFilterRulesTests
         InvokeNative("ClearRangesOnReset", deviceType, 2U, 0U, resetClearsRanges);
         using var rx = CanBus.Open($"controlcan://{model}?index=2#ch0", cfg => Configure(cfg)
             .RangeFilter(0x100, 0x10F, CanFilterIDType.Standard));
-        tx.Transmit(new[] { CanFrame.Classic(0x105), CanFrame.Classic(0x205) }).Should().Be(2);
-        (await rx.ReceiveAsync(8, 300, TestContext.Current.CancellationToken))
-            .Select(frame => frame.CanFrame.ID).Should().Equal(0x105);
-        InvokeNative("ActiveRangeCount", deviceType, 2U, 0U).Should().Be(1);
+        await VerifyFilterAsync();
+
+        rx.Reset();
+        await VerifyFilterAsync();
+
+        async Task VerifyFilterAsync()
+        {
+            tx.Transmit(new[] { CanFrame.Classic(0x105), CanFrame.Classic(0x205) }).Should().Be(2);
+            var received = await rx.ReceiveAsync(8, 300, TestContext.Current.CancellationToken);
+            try
+            {
+                received.Select(frame => frame.CanFrame.ID).Should().Equal(0x105);
+                InvokeNative("ActiveRangeCount", deviceType, 2U, 0U).Should().Be(1);
+            }
+            finally
+            {
+                foreach (var frame in received) frame.CanFrame.Dispose();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("VCI_USBCAN_2E_U", 21U)]
+    [InlineData("VCI_USBCAN_4E_U", 31U)]
+    public async Task Reset_Does_Not_Restart_An_Unfiltered_Channel_If_Range_Programming_Fails(string model, uint deviceType)
+    {
+        using var tx = CanBus.Open($"controlcan://{model}?index=2#ch1", cfg => Configure(cfg));
+        using var rx = CanBus.Open($"controlcan://{model}?index=2#ch0", cfg => Configure(cfg)
+            .RangeFilter(0x100, 0x10F, CanFilterIDType.Standard)
+            .RangeFilter(0x200, 0x20F, CanFilterIDType.Standard));
+        var startsBefore = (int)InvokeNative("StartCount", deviceType, 2U, 0U)!;
+
+        InvokeNative("FailRangeWriteAfter", deviceType, 2U, 0U, 1);
+        Action reset = rx.Reset;
+        reset.Should().Throw<ControlCanException>().WithMessage("*VCI_SetReference(Filter)*");
+        InvokeNative("IsStarted", deviceType, 2U, 0U).Should().Be(false);
+        InvokeNative("StartCount", deviceType, 2U, 0U).Should().Be(startsBefore);
+        InvokeNative("PendingRangeCount", deviceType, 2U, 0U).Should().Be(0);
+        InvokeNative("ActiveRangeCount", deviceType, 2U, 0U).Should().Be(0);
+
+        rx.Reset();
+        InvokeNative("StartCount", deviceType, 2U, 0U).Should().Be(startsBefore + 1);
+        InvokeNative("ActiveRangeCount", deviceType, 2U, 0U).Should().Be(2);
+        tx.Transmit(new[] { CanFrame.Classic(0x105), CanFrame.Classic(0x205), CanFrame.Classic(0x305) })
+            .Should().Be(3);
+        var received = await rx.ReceiveAsync(8, 300, TestContext.Current.CancellationToken);
+        try
+        {
+            received.Select(frame => frame.CanFrame.ID).Should().Equal(0x105, 0x205);
+        }
+        finally
+        {
+            foreach (var frame in received) frame.CanFrame.Dispose();
+        }
     }
 
     [Theory]
