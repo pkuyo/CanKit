@@ -331,6 +331,51 @@ public partial class ControlCanFilterRulesTests
         (await laterStream.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(error);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Terminal_Fault_Separates_Native_Cleanup_From_Buffer_Disposal(bool dispose)
+    {
+        var allocator = new CountingBufferAllocator();
+        var failure = new InvalidOperationException("Injected terminal receive failure");
+        var token = TestContext.Current.CancellationToken;
+        using var rx = (ControlCanBus)CanBus.Open(RangeRx, cfg => Configure(cfg).BufferAllocator(allocator)
+            .RangeFilter(0x100, 0x10F, CanFilterIDType.Standard)
+            .ExceptionPolicy(new CanExceptionPolicy { SubscriberCallbackSeverity = CanExceptionSeverity.Fault }));
+        using var tx = CanBus.Open(RangeTx, cfg => Configure(cfg));
+        rx.FrameObserved += (_, data) =>
+        {
+            if (data.CanFrame.ID == 0x106) throw failure;
+        };
+
+        // The second frame faults in its callback after the first has been queued.
+        tx.Transmit(CanFrame.Classic(0x105, new byte[] { 1 })).Should().Be(1);
+        tx.Transmit(CanFrame.Classic(0x106, new byte[] { 2 })).Should().Be(1);
+        WaitForChannelCleanup(rx);
+        InvokeNative("IsStarted", 21U, 2U, 0U).Should().Be(false);
+        InvokeNative("ActiveRangeCount", 21U, 2U, 0U).Should().Be(0);
+        using var reopened = CanBus.Open(RangeRx, cfg => Configure(cfg));
+        allocator.RentCount.Should().Be(2);
+        allocator.DisposeCount.Should().Be(1, "only the second frame was not published");
+
+        if (dispose)
+        {
+            rx.Dispose();
+        }
+        else
+        {
+            await using var stream = rx.GetFramesAsync(token).GetAsyncEnumerator(token);
+            (await stream.MoveNextAsync()).Should().BeTrue();
+            var frame = stream.Current.CanFrame;
+            try { frame.ID.Should().Be(0x105); }
+            finally { frame.Dispose(); }
+            Func<Task> next = () => stream.MoveNextAsync().AsTask();
+            (await next.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        }
+
+        allocator.DisposeCount.Should().Be(allocator.RentCount);
+    }
+
     private sealed class FaultingTransceiver(Action? beforeFault = null) : ITransceiver
     {
         public IEnumerable<CanReceiveData> Receive(ICanBus<IBusRTOptionsConfigurator> bus, int count = 1, int timeOut = 0)

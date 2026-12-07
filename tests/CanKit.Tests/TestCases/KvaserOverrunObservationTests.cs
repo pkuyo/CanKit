@@ -476,6 +476,42 @@ public class KvaserOverrunObservationTests
         (await afterReopen).Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x456);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Terminal_Read_Failure_Preserves_Buffer_Until_Read_Or_Disposed(bool fd, bool dispose)
+    {
+        var allocator = new CountingBufferAllocator();
+        using var bus = Open(fd, configure: cfg => cfg.BufferAllocator(allocator));
+        var notified = new TaskCompletionSource<(Exception Error, Task Loop)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.FaultOccurred += (_, error) => notified.TrySetResult((error, bus.ReceiveLoopTask!));
+        bus.FrameObserved += (_, _) => Canlib.SetReadResult(bus.Handle, Canlib.canStatus.canERR_DRIVER);
+        var token = TestContext.Current.CancellationToken;
+
+        // The native read result changes inside the callback, then this frame is published
+        // before the next native read fails. No asynchronous reader is active yet.
+        Canlib.InjectReceiveFrame(bus.Handle, 0x321, new byte[] { 9 }, fd ? Canlib.canFDMSG_FDF : 0);
+        await CompleteWithin(notified.Task);
+        var (error, loop) = await notified.Task;
+        await CompleteWithin(loop);
+        allocator.Outstanding.Should().Be(1);
+
+        if (dispose)
+        {
+            bus.Dispose();
+        }
+        else
+        {
+            var frame = (await bus.ReceiveAsync(2, 0, token)).Should().ContainSingle().Which.CanFrame;
+            try { frame.ID.Should().Be(0x321); }
+            finally { frame.Dispose(); }
+            Func<Task> read = () => bus.ReceiveAsync(1, 0, token);
+            (await read.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(error);
+        }
+        allocator.Outstanding.Should().Be(0);
+    }
+
     private static async Task CompleteWithin(Task task)
     {
         var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));

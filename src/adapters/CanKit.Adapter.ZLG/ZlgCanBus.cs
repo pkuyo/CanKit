@@ -478,6 +478,8 @@ namespace CanKit.Adapter.ZLG
                     _isDisposed = true;
                 }
                 _asyncRx.Complete();
+                // Only disposal discards buffered frames; fault shutdown leaves them readable.
+                _asyncRx.Clear();
                 try
                 {
                     StopReceiveLoop();
@@ -866,7 +868,6 @@ namespace CanKit.Adapter.ZLG
 
             try
             {
-                _asyncRx.Clear();
                 cts.Cancel();
                 // Never wait for the poll loop from the poll loop itself.
                 if (task != null && Task.CurrentId != task.Id)

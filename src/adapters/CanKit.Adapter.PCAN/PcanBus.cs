@@ -327,6 +327,8 @@ public sealed class PcanBus : ICanBus<PcanBusRtConfigurator>, IOwnership
         {
             _isDisposed = true;
             _asyncRx.Complete();
+            // Only disposal discards buffered frames; fault shutdown leaves them readable.
+            _asyncRx.Clear();
             StopReceiveLoop();
             try { _recEvent?.Dispose(); } catch { }
             _ = Api.Uninitialize(_handle);
@@ -442,7 +444,6 @@ public sealed class PcanBus : ICanBus<PcanBusRtConfigurator>, IOwnership
         var cts = Volatile.Read(ref _pollCts);
         try
         {
-            _asyncRx.Clear();
             cts?.Cancel();
             _pollTask?.Wait(500);
         }

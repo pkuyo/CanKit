@@ -389,6 +389,8 @@ public sealed class SocketCanBus : ICanBus<SocketCanBusRtConfigurator>, IOwnersh
         {
             _isDisposed = true;
             _asyncRx.Complete();
+            // Only disposal discards buffered frames; fault shutdown leaves them readable.
+            _asyncRx.Clear();
             StopReceiveLoop();
             _fd.Dispose();
         }
@@ -776,7 +778,6 @@ public sealed class SocketCanBus : ICanBus<SocketCanBusRtConfigurator>, IOwnersh
         var epFd = Volatile.Read(ref _epfd);
         try
         {
-            _asyncRx.Clear();
             cts?.Cancel();
             // wake epoll_wait immediately via eventfd
             try
