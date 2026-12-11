@@ -29,7 +29,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
 {
     /// <summary>CANsub CAN clock (Bosch M_CAN).</summary>
     private const uint ClockMHz = 80;
-    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan DefaultCloseTimeout = TimeSpan.FromSeconds(3);
 
     /// <summary>Frames waiting to be sent (as python-can-cansub).</summary>
     internal const int SendQueueCapacity = 1024;
@@ -54,7 +54,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         SjwMax = 16
     };
 
-    private readonly CanSubConnection _connection;
+    private readonly ICanSubConnection _connection;
+    private readonly TimeSpan _closeTimeout;
     private readonly AsyncFramePipe<CanReceiveData> _asyncRx;
     private readonly Channel<byte[]> _sendQueue = Channel.CreateBounded<byte[]>(
         new BoundedChannelOptions(SendQueueCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -70,10 +71,23 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     private IDisposable? _owner;
     private volatile bool _closing;
     private volatile Exception? _sendError;
+    private int _disposeStarted;
     private bool _disposed;
 
     internal CanSubBus(IBusOptions options, ITransceiver transceiver)
+        : this(options, transceiver, static (address, port, channel) => new CanSubConnection(address, port, channel),
+            DefaultCloseTimeout)
     {
+    }
+
+    /// <summary>
+    /// Opens the bus over the connection that <paramref name="connect"/> creates; used to run the bus without a
+    /// device. <paramref name="closeTimeout"/> is the wait of each step of <see cref="Dispose"/>.
+    /// </summary>
+    internal CanSubBus(IBusOptions options, ITransceiver transceiver,
+        Func<string, int, int, ICanSubConnection> connect, TimeSpan closeTimeout)
+    {
+        _closeTimeout = closeTimeout;
         Options = new CanSubBusRtConfigurator();
         Options.Init((CanSubBusOptions)options);
         _transceiver = transceiver;
@@ -110,11 +124,13 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
             throw new CanBusConfigurationException($"Invalid CANsub channel {channel} (1-4).");
         if (port is < 1 or > 65535)
             throw new CanBusConfigurationException($"Invalid CANsub port {port}.");
-        _connection = new CanSubConnection(address, port, channel);
+        // Build the configuration first: an invalid timing or filter is reported as such, before a connection exists.
+        var phyJson = PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo);
+        var filtersJson = FiltersJson(Options.Filter.FilterRules);
+        _connection = connect(address, port, channel);
         try
         {
-            _connection.Open(PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo),
-                FiltersJson(Options.Filter.FilterRules));
+            _connection.Open(phyJson, filtersJson);
         }
         catch (Exception ex)
         {
@@ -198,16 +214,12 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         if (_sendError is { } error)
             throw new CanBusException(CanKitErrorCode.TransportOperationFailed,
                 $"CANsub transmit failed: {error.Message}", innerException: error);
+        // Encode (and validate) the whole batch first, so a rejected frame leaves nothing queued.
+        var records = EncodeFrames(frames, Options.ProtocolMode);
         var started = Environment.TickCount;
-        var record = new List<byte>(80);
         var sent = 0;
-        foreach (var frame in frames)
+        foreach (var bytes in records)
         {
-            if (frame.FrameKind == CanFrameType.CanFd && Options.ProtocolMode != CanProtocolMode.CanFd)
-                throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
-            record.Clear();
-            CanSubProtocol.AppendFrame(record, frame);
-            var bytes = record.ToArray();
             while (!_sendQueue.Writer.TryWrite(bytes))
             {
                 var remaining = timeOut < 0 ? Timeout.Infinite : timeOut - unchecked(Environment.TickCount - started);
@@ -217,6 +229,22 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
             sent++;
         }
         return sent;
+    }
+
+    /// <summary>Encodes all frames; throws before returning if any of them cannot be sent on this bus.</summary>
+    internal static List<byte[]> EncodeFrames(IEnumerable<CanFrame> frames, CanProtocolMode protocol)
+    {
+        var records = new List<byte[]>();
+        var record = new List<byte>(80);
+        foreach (var frame in frames)
+        {
+            if (frame.FrameKind == CanFrameType.CanFd && protocol != CanProtocolMode.CanFd)
+                throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
+            record.Clear();
+            CanSubProtocol.AppendFrame(record, frame);
+            records.Add(record.ToArray());
+        }
+        return records;
     }
 
     /// <summary>Waits for queue space; false on timeout. Throws once the bus is closed or the sender failed.</summary>
@@ -508,35 +536,35 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
         _closing = true;
         _sendQueue.Writer.TryComplete();
         try
         {
-            var sent = _sendLoop.Wait(CloseTimeout);
+            var sent = _sendLoop.Wait(_closeTimeout);
             if (!sent)
             {
                 // The sender is blocked: the device queue is full. Discarding it lets the device read again.
                 _connection.AbortQueued();
-                sent = _sendLoop.Wait(CloseTimeout);
+                sent = _sendLoop.Wait(_closeTimeout);
             }
             if (sent)
             {
                 try
                 {
-                    _connection.CloseOutputAsync().Wait(CloseTimeout);
+                    _connection.CloseOutputAsync().Wait(_closeTimeout);
                 }
                 catch { /* the connection is already gone */ }
-                if (!_receiveLoop.Wait(CloseTimeout))
+                if (!_receiveLoop.Wait(_closeTimeout))
                 {
                     _connection.AbortQueued();
-                    _receiveLoop.Wait(CloseTimeout);
+                    _receiveLoop.Wait(_closeTimeout);
                 }
             }
             else
             {
                 _connection.Abort();
-                _receiveLoop.Wait(CloseTimeout);
+                _receiveLoop.Wait(_closeTimeout);
             }
         }
         catch { /* best effort */ }

@@ -144,7 +144,13 @@ internal static class CanSubProtocol
     /// </summary>
     internal sealed class Decoder
     {
+        /// <summary>Upper bound for bytes held while waiting for a closing flag.</summary>
+        internal const int MaxPendingBytes = 64 * 1024;
+
         private readonly List<byte> _buffer = new();
+
+        /// <summary>Bytes of an incomplete frame still waiting for their closing flag.</summary>
+        internal int PendingBytes => _buffer.Count;
 
         /// <summary>
         /// Decodes all complete HDLC frames. Each flag ends one frame and starts the next, so shared and doubled
@@ -172,6 +178,9 @@ internal static class CanSubProtocol
                 consumed = end; // the closing flag can also open the next frame
             }
             _buffer.RemoveRange(0, consumed);
+            // A start flag that never gets its closing flag must not grow the buffer without limit: drop the
+            // unterminated frame and resynchronise on the next flag.
+            if (_buffer.Count > MaxPendingBytes) _buffer.Clear();
         }
 
         private void DecodeFrame(int from, int to, List<CanSubRecord> records)
