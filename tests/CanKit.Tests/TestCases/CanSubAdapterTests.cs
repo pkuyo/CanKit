@@ -35,6 +35,27 @@ public class CanSubAdapterTests
     }
 
     [Fact]
+    public void Unterminated_Frame_Is_Dropped_Once_It_Exceeds_The_Buffer_Limit()
+    {
+        var decoder = new CanSubProtocol.Decoder();
+        var records = new List<CanSubRecord>();
+
+        // A start flag followed by noise that never closes the frame.
+        var noise = new byte[1024];
+        noise[0] = 0x7E;
+        for (var i = 1; i < noise.Length; i++) noise[i] = 0x55;
+        decoder.Decode(new ArraySegment<byte>(noise), records);
+        for (var sent = noise.Length; sent <= CanSubProtocol.Decoder.MaxPendingBytes; sent += 1024)
+            decoder.Decode(new ArraySegment<byte>(noise, 1, noise.Length - 1), records);
+
+        decoder.PendingBytes.Should().BeLessThanOrEqualTo(CanSubProtocol.Decoder.MaxPendingBytes);
+
+        // A valid frame (TV-02) is decoded afterwards: the stream has resynchronised.
+        decoder.Decode(new ArraySegment<byte>(Hex("7E 39 5D 18 27 C0 00 01 9F FF FF FF 00 82 83 9F 92 7E")), records);
+        records.Should().ContainSingle().Which.Id.Should().Be(0x1FFFFFFF);
+    }
+
+    [Fact]
     public void Decodes_Extended_Id_Frame() // TV-02
     {
         var r = Decode("7E 39 5D 18 27 C0 00 01 9F FF FF FF 00 82 83 9F 92 7E").Single();
