@@ -198,6 +198,17 @@ public class CanSubAdapterTests
     }
 
     [Fact]
+    public void Invalid_Filter_Is_Reported_As_Configuration_Error_Before_Connecting()
+    {
+        // The address is unreachable on purpose: the filter must be rejected before any connection is attempted.
+        var open = () => CanBus.Open<CanSubBus, CanSubBusOptions, CanSubBusInitConfigurator>(
+            CanSubDeviceType.CANsub,
+            cfg => cfg.UseAddress("cankit-test.invalid", 443).UseChannelIndex(1)
+                .RangeFilter(0x900, 0xFFF, CanFilterIDType.Standard));
+        open.Should().Throw<CanBusConfigurationException>().Which.Message.Should().Contain("above the 11-bit");
+    }
+
+    [Fact]
     public void Endpoint_Is_Registered()
     {
         CanBus.QueryCapabilities("cansub://192.168.1.10/2").Features

@@ -110,11 +110,13 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
             throw new CanBusConfigurationException($"Invalid CANsub channel {channel} (1-4).");
         if (port is < 1 or > 65535)
             throw new CanBusConfigurationException($"Invalid CANsub port {port}.");
+        // Build the configuration first: an invalid timing or filter is reported as such, before a connection exists.
+        var phyJson = PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo);
+        var filtersJson = FiltersJson(Options.Filter.FilterRules);
         _connection = new CanSubConnection(address, port, channel);
         try
         {
-            _connection.Open(PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo),
-                FiltersJson(Options.Filter.FilterRules));
+            _connection.Open(phyJson, filtersJson);
         }
         catch (Exception ex)
         {
