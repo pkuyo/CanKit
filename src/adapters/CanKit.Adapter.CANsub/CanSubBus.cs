@@ -29,7 +29,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
 {
     /// <summary>CANsub CAN clock (Bosch M_CAN).</summary>
     private const uint ClockMHz = 80;
-    private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan DefaultCloseTimeout = TimeSpan.FromSeconds(3);
 
     /// <summary>Frames waiting to be sent (as python-can-cansub).</summary>
     internal const int SendQueueCapacity = 1024;
@@ -54,7 +54,8 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         SjwMax = 16
     };
 
-    private readonly CanSubConnection _connection;
+    private readonly ICanSubConnection _connection;
+    private readonly TimeSpan _closeTimeout;
     private readonly AsyncFramePipe<CanReceiveData> _asyncRx;
     private readonly Channel<byte[]> _sendQueue = Channel.CreateBounded<byte[]>(
         new BoundedChannelOptions(SendQueueCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -74,7 +75,19 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     private bool _disposed;
 
     internal CanSubBus(IBusOptions options, ITransceiver transceiver)
+        : this(options, transceiver, static (address, port, channel) => new CanSubConnection(address, port, channel),
+            DefaultCloseTimeout)
     {
+    }
+
+    /// <summary>
+    /// Opens the bus over the connection that <paramref name="connect"/> creates; used to run the bus without a
+    /// device. <paramref name="closeTimeout"/> is the wait of each step of <see cref="Dispose"/>.
+    /// </summary>
+    internal CanSubBus(IBusOptions options, ITransceiver transceiver,
+        Func<string, int, int, ICanSubConnection> connect, TimeSpan closeTimeout)
+    {
+        _closeTimeout = closeTimeout;
         Options = new CanSubBusRtConfigurator();
         Options.Init((CanSubBusOptions)options);
         _transceiver = transceiver;
@@ -114,7 +127,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         // Build the configuration first: an invalid timing or filter is reported as such, before a connection exists.
         var phyJson = PhyJson(Options.ProtocolMode, Options.BitTiming, Options.WorkMode, Options.AllowErrorInfo);
         var filtersJson = FiltersJson(Options.Filter.FilterRules);
-        _connection = new CanSubConnection(address, port, channel);
+        _connection = connect(address, port, channel);
         try
         {
             _connection.Open(phyJson, filtersJson);
@@ -528,30 +541,30 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         _sendQueue.Writer.TryComplete();
         try
         {
-            var sent = _sendLoop.Wait(CloseTimeout);
+            var sent = _sendLoop.Wait(_closeTimeout);
             if (!sent)
             {
                 // The sender is blocked: the device queue is full. Discarding it lets the device read again.
                 _connection.AbortQueued();
-                sent = _sendLoop.Wait(CloseTimeout);
+                sent = _sendLoop.Wait(_closeTimeout);
             }
             if (sent)
             {
                 try
                 {
-                    _connection.CloseOutputAsync().Wait(CloseTimeout);
+                    _connection.CloseOutputAsync().Wait(_closeTimeout);
                 }
                 catch { /* the connection is already gone */ }
-                if (!_receiveLoop.Wait(CloseTimeout))
+                if (!_receiveLoop.Wait(_closeTimeout))
                 {
                     _connection.AbortQueued();
-                    _receiveLoop.Wait(CloseTimeout);
+                    _receiveLoop.Wait(_closeTimeout);
                 }
             }
             else
             {
                 _connection.Abort();
-                _receiveLoop.Wait(CloseTimeout);
+                _receiveLoop.Wait(_closeTimeout);
             }
         }
         catch { /* best effort */ }
