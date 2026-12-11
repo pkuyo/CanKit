@@ -200,16 +200,12 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         if (_sendError is { } error)
             throw new CanBusException(CanKitErrorCode.TransportOperationFailed,
                 $"CANsub transmit failed: {error.Message}", innerException: error);
+        // Encode (and validate) the whole batch first, so a rejected frame leaves nothing queued.
+        var records = EncodeFrames(frames, Options.ProtocolMode);
         var started = Environment.TickCount;
-        var record = new List<byte>(80);
         var sent = 0;
-        foreach (var frame in frames)
+        foreach (var bytes in records)
         {
-            if (frame.FrameKind == CanFrameType.CanFd && Options.ProtocolMode != CanProtocolMode.CanFd)
-                throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
-            record.Clear();
-            CanSubProtocol.AppendFrame(record, frame);
-            var bytes = record.ToArray();
             while (!_sendQueue.Writer.TryWrite(bytes))
             {
                 var remaining = timeOut < 0 ? Timeout.Infinite : timeOut - unchecked(Environment.TickCount - started);
@@ -219,6 +215,22 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
             sent++;
         }
         return sent;
+    }
+
+    /// <summary>Encodes all frames; throws before returning if any of them cannot be sent on this bus.</summary>
+    internal static List<byte[]> EncodeFrames(IEnumerable<CanFrame> frames, CanProtocolMode protocol)
+    {
+        var records = new List<byte[]>();
+        var record = new List<byte>(80);
+        foreach (var frame in frames)
+        {
+            if (frame.FrameKind == CanFrameType.CanFd && protocol != CanProtocolMode.CanFd)
+                throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
+            record.Clear();
+            CanSubProtocol.AppendFrame(record, frame);
+            records.Add(record.ToArray());
+        }
+        return records;
     }
 
     /// <summary>Waits for queue space; false on timeout. Throws once the bus is closed or the sender failed.</summary>

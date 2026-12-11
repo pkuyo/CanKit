@@ -209,6 +209,16 @@ public class CanSubAdapterTests
     }
 
     [Fact]
+    public void Batch_With_An_Fd_Frame_Is_Rejected_As_A_Whole_On_A_Classic_Bus()
+    {
+        CanFrame[] batch = [CanFrame.Classic(1, Hex("01")), CanFrame.Fd(2, Hex("02")), CanFrame.Classic(3, Hex("03"))];
+
+        var classic = () => CanSubBus.EncodeFrames(batch, CanProtocolMode.Can20);
+        classic.Should().Throw<InvalidOperationException>();
+        CanSubBus.EncodeFrames(batch, CanProtocolMode.CanFd).Should().HaveCount(3);
+    }
+
+    [Fact]
     public void Endpoint_Is_Registered()
     {
         CanBus.QueryCapabilities("cansub://192.168.1.10/2").Features
