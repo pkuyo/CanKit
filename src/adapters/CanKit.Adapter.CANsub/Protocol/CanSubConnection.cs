@@ -268,16 +268,18 @@ internal sealed class CanSubConnection : IDisposable
     /// .NET Framework's ClientWebSocket has no per-connection certificate callback; validate CANsub hosts in the
     /// global callback and leave other hosts to the previous callback or the default policy.
     /// </summary>
-    private static class LegacyValidation
+    internal static class LegacyValidation
     {
-        private static readonly Dictionary<string, CanSubConnection> Hosts = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Connections per host (e.g. one per channel); the newest one validates.</summary>
+        private static readonly Dictionary<string, List<CanSubConnection>> Hosts = new(StringComparer.OrdinalIgnoreCase);
         private static bool _installed;
 
         public static void Register(string host, CanSubConnection connection)
         {
             lock (Hosts)
             {
-                Hosts[host] = connection;
+                if (!Hosts.TryGetValue(host, out var connections)) Hosts[host] = connections = new List<CanSubConnection>();
+                connections.Add(connection);
                 if (_installed) return;
                 var previous = ServicePointManager.ServerCertificateValidationCallback;
                 ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) =>
@@ -285,7 +287,7 @@ internal sealed class CanSubConnection : IDisposable
                     CanSubConnection? match = null;
                     if (sender is HttpWebRequest request)
                     {
-                        lock (Hosts) Hosts.TryGetValue(request.RequestUri.Authority, out match);
+                        match = Find(request.RequestUri.Authority);
                     }
                     if (match is not null) return cert is not null && match.Validate(cert, errors);
                     return previous?.Invoke(sender, cert, chain, errors) ?? errors == SslPolicyErrors.None;
@@ -294,13 +296,20 @@ internal sealed class CanSubConnection : IDisposable
             }
         }
 
-        /// <summary>Removes the host unless another connection to it registered later (e.g. a second channel).</summary>
+        /// <summary>Removes this connection; the host stays registered while another connection to it is open.</summary>
         public static void Unregister(string host, CanSubConnection connection)
         {
             lock (Hosts)
             {
-                if (Hosts.TryGetValue(host, out var current) && current == connection) Hosts.Remove(host);
+                if (Hosts.TryGetValue(host, out var connections) && connections.Remove(connection) &&
+                    connections.Count == 0)
+                    Hosts.Remove(host);
             }
+        }
+
+        internal static CanSubConnection? Find(string host)
+        {
+            lock (Hosts) return Hosts.TryGetValue(host, out var connections) ? connections.LastOrDefault() : null;
         }
     }
 #endif

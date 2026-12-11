@@ -147,7 +147,8 @@ internal static class CanSubProtocol
         private readonly List<byte> _buffer = new();
 
         /// <summary>
-        /// Decodes all complete HDLC frames. Frames with an invalid CRC and incomplete records are skipped.
+        /// Decodes all complete HDLC frames. Each flag ends one frame and starts the next, so shared and doubled
+        /// flags are accepted. Empty frames, frames with an invalid CRC and incomplete records are skipped.
         /// </summary>
         public void Decode(ArraySegment<byte> data, List<CanSubRecord> records)
         {
@@ -168,7 +169,7 @@ internal static class CanSubProtocol
                     break;
                 }
                 DecodeFrame(start + 1, end, records);
-                consumed = end + 1;
+                consumed = end; // the closing flag can also open the next frame
             }
             _buffer.RemoveRange(0, consumed);
         }

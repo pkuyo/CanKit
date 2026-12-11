@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Can.Definitions;
@@ -30,6 +31,9 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     private const uint ClockMHz = 80;
     private static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(3);
 
+    /// <summary>Frames waiting to be sent (as python-can-cansub).</summary>
+    internal const int SendQueueCapacity = 1024;
+
     private static readonly BitTimingLimits NominalLimits = new()
     {
         NtqMin = 8,
@@ -52,7 +56,9 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
 
     private readonly CanSubConnection _connection;
     private readonly AsyncFramePipe<CanReceiveData> _asyncRx;
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly Channel<byte[]> _sendQueue = Channel.CreateBounded<byte[]>(
+        new BoundedChannelOptions(SendQueueCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    private readonly Task _sendLoop;
     private readonly Task _receiveLoop;
     private readonly Func<CanFrame, bool>? _softwareFilter;
     private readonly object _rxGate = new();
@@ -63,6 +69,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     private EventHandler<ICanErrorInfo>? _errorOccurred;
     private IDisposable? _owner;
     private volatile bool _closing;
+    private volatile Exception? _sendError;
     private bool _disposed;
 
     internal CanSubBus(IBusOptions options, ITransceiver transceiver)
@@ -116,6 +123,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
                 $"Opening CANsub {address} channel {channel} failed: {ex.Message}", innerException: ex);
         }
         _receiveLoop = Task.Run(ReceiveLoopAsync);
+        _sendLoop = Task.Run(SendLoopAsync);
     }
 
     /// <summary>Channel configuration for <c>PUT /api/can/{channel}/phy</c>.</summary>
@@ -154,8 +162,9 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     }
 
     /// <summary>
-    /// Hardware filters; the device accepts no frames without one. Values are limited to the ID width (11 or 29
-    /// bits), so e.g. a mask of -1 compares all ID bits.
+    /// Hardware filters; the device accepts no frames without one. Mask values and the end of a range are limited to
+    /// the ID width (11 or 29 bits), so e.g. a mask of -1 compares all ID bits. A range that starts above the ID
+    /// width matches no ID and is rejected.
     /// </summary>
     internal static IReadOnlyList<string> FiltersJson(IList<IFilterRule> rules)
     {
@@ -169,58 +178,99 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         {
             FilterRule.Mask m => Json(m.FilterIdType == CanFilterIDType.Extend, false,
                 m.AccCode & IdBits(m.FilterIdType), m.AccMask & IdBits(m.FilterIdType)),
+            FilterRule.Range r when r.From > IdBits(r.FilterIdType) => throw new CanBusConfigurationException(
+                $"Filter range 0x{r.From:X}-0x{r.To:X} lies above the {(r.FilterIdType == CanFilterIDType.Extend ? 29 : 11)}-bit ID range."),
             FilterRule.Range r => Json(r.FilterIdType == CanFilterIDType.Extend, true,
-                Math.Min(r.From, IdBits(r.FilterIdType)), Math.Min(r.To, IdBits(r.FilterIdType))),
+                r.From, Math.Min(r.To, IdBits(r.FilterIdType))),
             _ => throw new CanBusConfigurationException($"Unsupported filter rule {rule.GetType().Name}.")
         }).ToArray();
     }
 
-    internal int Send(IEnumerable<CanFrame> frames)
+    /// <summary>
+    /// Queues frames for the sender. <paramref name="timeOut"/> is how long to wait for queue space in ms:
+    /// 0 queues what fits, a negative value waits indefinitely. Returns the number of frames queued.
+    /// </summary>
+    internal int Send(IEnumerable<CanFrame> frames, int timeOut)
     {
         ThrowIfDisposed();
         if (Options.WorkMode == ChannelWorkMode.ListenOnly)
             throw new InvalidOperationException("CANsub bus is open in listen-only mode; frames cannot be sent.");
-        var payload = new List<byte>(CanSubProtocol.MaxBatchSize + 80);
+        if (_sendError is { } error)
+            throw new CanBusException(CanKitErrorCode.TransportOperationFailed,
+                $"CANsub transmit failed: {error.Message}", innerException: error);
+        var started = Environment.TickCount;
+        var record = new List<byte>(80);
         var sent = 0;
-        var batched = 0;
         foreach (var frame in frames)
         {
             if (frame.FrameKind == CanFrameType.CanFd && Options.ProtocolMode != CanProtocolMode.CanFd)
                 throw new InvalidOperationException("CANsub bus is not open in CAN FD mode; CAN FD frames cannot be sent.");
-            CanSubProtocol.AppendFrame(payload, frame);
-            batched++;
-            if (payload.Count >= CanSubProtocol.MaxBatchSize)
+            record.Clear();
+            CanSubProtocol.AppendFrame(record, frame);
+            var bytes = record.ToArray();
+            while (!_sendQueue.Writer.TryWrite(bytes))
             {
-                Write(payload);
-                sent += batched;
-                batched = 0;
+                var remaining = timeOut < 0 ? Timeout.Infinite : timeOut - unchecked(Environment.TickCount - started);
+                if (timeOut >= 0 && remaining <= 0) return sent;
+                if (!WaitForQueueSpace(remaining)) return sent;
             }
-        }
-        if (batched > 0)
-        {
-            Write(payload);
-            sent += batched;
+            sent++;
         }
         return sent;
     }
 
-    private void Write(List<byte> payload)
+    /// <summary>Waits for queue space; false on timeout. Throws once the bus is closed or the sender failed.</summary>
+    private bool WaitForQueueSpace(int timeoutMs)
     {
-        var data = CanSubProtocol.Encode(payload);
-        payload.Clear();
-        _sendLock.Wait();
+        using var cts = new CancellationTokenSource();
+        if (timeoutMs != Timeout.Infinite) cts.CancelAfter(timeoutMs);
+        bool open;
         try
         {
-            _connection.SendAsync(data, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+            open = _sendQueue.Writer.WaitToWriteAsync(cts.Token).AsTask().GetAwaiter().GetResult();
         }
-        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException)
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
         {
             throw new CanBusException(CanKitErrorCode.TransportOperationFailed,
                 $"CANsub transmit failed: {ex.Message}", innerException: ex);
         }
-        finally
+        if (!open)
         {
-            _sendLock.Release();
+            ThrowIfDisposed();
+            throw new CanBusException(CanKitErrorCode.TransportOperationFailed, "CANsub transmit failed: the bus is closing.");
+        }
+        return true;
+    }
+
+    /// <summary>Sends the queued frames, batching what is queued into one WebSocket message.</summary>
+    private async Task SendLoopAsync()
+    {
+        var payload = new List<byte>(CanSubProtocol.MaxBatchSize + 80);
+        try
+        {
+            while (await _sendQueue.Reader.WaitToReadAsync().ConfigureAwait(false))
+            {
+                while (payload.Count < CanSubProtocol.MaxBatchSize && _sendQueue.Reader.TryRead(out var record))
+                    payload.AddRange(record);
+                var data = CanSubProtocol.Encode(payload);
+                payload.Clear();
+                await _connection.SendAsync(data, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (!_closing)
+        {
+            _sendError = ex;
+            _sendQueue.Writer.TryComplete(ex);
+            _exceptions.Report(ex, CanExceptionSource.BackgroundLoop, CanExceptionSeverity.Fault,
+                "CANsub transmit failed.");
+        }
+        catch
+        {
+            // closing
         }
     }
 
@@ -373,9 +423,13 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
         _asyncRx.Clear();
     }
 
-    public int Transmit(IEnumerable<CanFrame> frames, int timeOut = 0) => _transceiver.Transmit(this, frames);
+    /// <summary>
+    /// Queues the frames for sending. <paramref name="timeOut"/> (ms) is how long to wait for space in the send queue
+    /// (1024 frames): 0 queues what fits, a negative value waits indefinitely. Returns the number of frames queued.
+    /// </summary>
+    public int Transmit(IEnumerable<CanFrame> frames, int timeOut = 0) => Send(frames, timeOut);
 
-    public int Transmit(ReadOnlySpan<CanFrame> frames, int timeOut = 0) => _transceiver.Transmit(this, frames);
+    public int Transmit(ReadOnlySpan<CanFrame> frames, int timeOut = 0) => Send(frames.ToArray(), timeOut);
 
     public int Transmit(CanFrame[] frames, int timeOut = 0) => Transmit(frames.AsSpan(), timeOut);
 
@@ -445,36 +499,34 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     public event EventHandler<Exception>? FaultOccurred;
 
     /// <summary>
-    /// Closes the channel: the device transmits the frames it has queued and confirms. If that takes longer than
-    /// three seconds, the device is asked to discard them. A transmit that is blocked because the device queue is
-    /// full (e.g. no ACK on the bus) is ended the same way, or by closing the connection if it stays blocked.
+    /// Closes the channel. Frames still in the send queue are sent first, then the device transmits the frames it
+    /// has queued and confirms. Each step waits up to three seconds: if the device cannot transmit (e.g. no ACK on
+    /// the bus), it is asked to discard its queue, and if the connection stays blocked it is closed. The worst case
+    /// (device unresponsive at every step) is about 21 seconds.
     /// Do not call it from a <see cref="FrameObserved"/> or <see cref="FrameReceived"/> handler: it waits for the
-    /// receive loop that runs the handler, which stalls the close by up to two such timeouts.
+    /// receive loop that runs the handler.
     /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
         _closing = true;
+        _sendQueue.Writer.TryComplete();
         try
         {
-            var locked = _sendLock.Wait(CloseTimeout);
-            if (!locked)
+            var sent = _sendLoop.Wait(CloseTimeout);
+            if (!sent)
             {
-                // A transmit is blocked: the device queue is full. Discarding it lets the device read again.
+                // The sender is blocked: the device queue is full. Discarding it lets the device read again.
                 _connection.AbortQueued();
-                locked = _sendLock.Wait(CloseTimeout);
+                sent = _sendLoop.Wait(CloseTimeout);
             }
-            if (locked)
+            if (sent)
             {
                 try
                 {
                     _connection.CloseOutputAsync().Wait(CloseTimeout);
                 }
                 catch { /* the connection is already gone */ }
-                finally
-                {
-                    _sendLock.Release();
-                }
                 if (!_receiveLoop.Wait(CloseTimeout))
                 {
                     _connection.AbortQueued();

@@ -63,6 +63,43 @@ public class CanSubAdapterTests
         records.Where(r => r.ErrorType is null).Select(r => r.Id).Should().Equal(1, 1);
     }
 
+    private const string FrameA = "39 5D 18 27 C0 00 01 9F FF FF FF 00 82 83 9F 92"; // TV-02, extended
+    private const string FrameB = "00 00 00 00 00 00 C1 00 01 00 34 60 D0 54"; // TV-05, FD
+    private const string FrameC = "00 00 00 00 00 00 11 00 01 00 12 34 69 CD"; // TV-08, TX acknowledgement
+
+    [Fact]
+    public void Decodes_Frames_That_Share_A_Flag()
+    {
+        var records = Decode($"7E {FrameA} 7E {FrameB} 7E {FrameC} 7E");
+        records.Select(r => r.Extended).Should().Equal(true, false, false);
+        records[1].Fd.Should().BeTrue();
+        records[2].Tx.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Skips_Doubled_Flags()
+    {
+        var records = Decode($"7E 7E {FrameA} 7E 7E 7E {FrameB} 7E 7E");
+        records.Select(r => r.Extended).Should().Equal(true, false);
+    }
+
+    [Fact]
+    public void Decodes_A_Valid_Frame_After_A_Crc_Failure()
+    {
+        var corrupted = FrameA.Substring(0, FrameA.Length - 2) + "93";
+        Decode($"7E {corrupted} 7E {FrameB} 7E").Single().Fd.Should().BeTrue();
+        Decode($"7E {corrupted} 7E 7E {FrameB} 7E").Single().Fd.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Reassembles_Frames_Split_Across_Messages_With_A_Shared_Flag()
+    {
+        var records = Decode("7E 39 5D 18", "27 C0 00 01 9F FF FF FF 00 82 83 9F 92 7E 00 00", "00 00 00 00 C1 00 01 00 34",
+            "60 D0 54", "7E");
+        records.Select(r => r.Extended).Should().Equal(true, false);
+        records[1].Fd.Should().BeTrue();
+    }
+
     [Fact]
     public void Encodes_With_Byte_Stuffing() // TV-16
     {
@@ -102,12 +139,21 @@ public class CanSubAdapterTests
             new FilterRule.Mask(0x123, uint.MaxValue),
             new FilterRule.Mask(0xFFFF_FFFF, uint.MaxValue, CanFilterIDType.Extend),
             new FilterRule.Range(0x100, uint.MaxValue),
-            new FilterRule.Range(0x900, 0xFFFF)
+            new FilterRule.Range(0x7FF, 0xFFFF)
         ]).Should().Equal(
             "{\"is_extended\":false,\"is_range\":false,\"f1\":291,\"f2\":2047}",
             "{\"is_extended\":true,\"is_range\":false,\"f1\":536870911,\"f2\":536870911}",
             "{\"is_extended\":false,\"is_range\":true,\"f1\":256,\"f2\":2047}",
             "{\"is_extended\":false,\"is_range\":true,\"f1\":2047,\"f2\":2047}");
+    }
+
+    [Fact]
+    public void Range_Above_The_Id_Width_Is_Rejected()
+    {
+        var standard = () => CanSubBus.FiltersJson([new FilterRule.Range(0x900, 0xFFFF)]);
+        standard.Should().Throw<CanBusConfigurationException>();
+        var extended = () => CanSubBus.FiltersJson([new FilterRule.Range(0x2000_0000, 0x2000_00FF, CanFilterIDType.Extend)]);
+        extended.Should().Throw<CanBusConfigurationException>();
     }
 
     [Fact]
@@ -157,4 +203,30 @@ public class CanSubAdapterTests
         CanBus.QueryCapabilities("cansub://192.168.1.10/2").Features
             .Should().HaveFlag(CanFeature.CanFd);
     }
+
+#if !NET7_0_OR_GREATER
+    [Fact]
+    public void Certificate_Validation_Stays_Registered_Until_The_Last_Connection_Is_Gone()
+    {
+        const string host = "cankit-test.invalid";
+        using var a = new CanSubConnection(host, 443, 1);
+        using var b = new CanSubConnection(host, 443, 2);
+
+        // B registers after A, then closes first: A is still validated.
+        CanSubConnection.LegacyValidation.Register(host, a);
+        CanSubConnection.LegacyValidation.Register(host, b);
+        CanSubConnection.LegacyValidation.Unregister(host, b);
+        CanSubConnection.LegacyValidation.Find(host).Should().BeSameAs(a);
+        CanSubConnection.LegacyValidation.Unregister(host, a);
+        CanSubConnection.LegacyValidation.Find(host).Should().BeNull();
+
+        // A closes first: B is still validated.
+        CanSubConnection.LegacyValidation.Register(host, a);
+        CanSubConnection.LegacyValidation.Register(host, b);
+        CanSubConnection.LegacyValidation.Unregister(host, a);
+        CanSubConnection.LegacyValidation.Find(host).Should().BeSameAs(b);
+        CanSubConnection.LegacyValidation.Unregister(host, b);
+        CanSubConnection.LegacyValidation.Find(host).Should().BeNull();
+    }
+#endif
 }

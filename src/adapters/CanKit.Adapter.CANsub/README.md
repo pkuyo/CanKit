@@ -42,7 +42,9 @@ var frames = bus.Receive(10, timeOut: 100);
 - Bit timing is calculated for the 80 MHz CAN clock (80% sample point unless set). For classic CAN the device
   keeps its default data phase timing.
 - Mask and range filters are programmed into the device. Mask bits set to 1 are compared (`AccMask`), as in the
-  other adapters.
+  other adapters. A range that starts above the 11/29-bit ID range is rejected.
+- `Transmit` queues frames in a send queue of 1024 frames. `timeOut` (ms) is how long to wait for queue space:
+  0 queues what fits, a negative value waits indefinitely. It returns the number of frames queued.
 - Error frames (bit, ACK, form, stuff, CRC) are reported through `ErrorFrameReceived` when error info is enabled.
 - Work modes: Normal, ListenOnly (transmit throws), Echo (transmit acknowledgements from the device, `IsEcho = true`).
 - Periodic transmit uses the software scheduler.
@@ -52,8 +54,9 @@ var frames = bus.Receive(10, timeOut: 100);
 - Only one client can open a channel at a time.
 - The device API version must match exactly (currently `05.00`): a new API version (major or minor) may change the
   API, so a new firmware API needs an adapter update.
-- A lost connection (e.g. unplugged cable) is detected by TCP keep-alive and raised through `FaultOccurred` (.NET
-  Framework and .NET 8+).
+- A lost connection (e.g. unplugged cable) is detected by TCP keep-alive and raised through `FaultOccurred` on .NET
+  Framework and .NET 8+. .NET Core 3.1 to .NET 7 (end of life) are not supported for this: there, a lost connection
+  may not be detected.
 
 ## Hardware Tests
 
