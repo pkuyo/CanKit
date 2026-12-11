@@ -70,6 +70,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     private IDisposable? _owner;
     private volatile bool _closing;
     private volatile Exception? _sendError;
+    private int _disposeStarted;
     private bool _disposed;
 
     internal CanSubBus(IBusOptions options, ITransceiver transceiver)
@@ -522,7 +523,7 @@ public sealed class CanSubBus : ICanBus<CanSubBusRtConfigurator>, IOwnership
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
         _closing = true;
         _sendQueue.Writer.TryComplete();
         try
