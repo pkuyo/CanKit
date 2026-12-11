@@ -32,8 +32,9 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
                 "ZLG periodic transmit does not support finite Repeat values; use Repeat = -1.");
         }
 
-        // Validate frame type vs channel
-        if (frame.FrameKind is CanFrameType.Can20 && bus.Options.ProtocolMode is not CanProtocolMode.Can20)
+        // Validate frame type vs channel. A CAN FD channel also sends classic frames (auto_send).
+        if (frame.FrameKind is CanFrameType.Can20 &&
+            bus.Options.ProtocolMode is not (CanProtocolMode.Can20 or CanProtocolMode.CanFd))
             throw new CanFeatureNotSupportedException(CanFeature.CanClassic, bus.Options.Features);
         if (frame.FrameKind is CanFrameType.CanFd && bus.Options.ProtocolMode is not CanProtocolMode.CanFd)
             throw new CanFeatureNotSupportedException(CanFeature.CanFd, bus.Options.Features);
@@ -43,55 +44,56 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
         RepeatCount = options.Repeat;
         _remaining = options.Repeat;
 
-        // Unique index (best effort, ushort range)
-        _index = (ushort)bus.GetAutoSendIndex();
-        try
+        // Creation runs under the bus's periodic gate and registers the transmit with the bus,
+        // whether it comes from ZlgCanBus.TransmitPeriodic or from this public constructor.
+        // Otherwise Update, Stop and the cleanup in ZlgCanBus.Dispose would not know about it.
+        lock (bus.PeriodicGate)
         {
-            // Fire once immediately if requested
-            if (options.FireImmediately)
+            // Unique index (best effort, ushort range)
+            _index = (ushort)bus.GetAutoSendIndex();
+            try
             {
-                try
+                // Fire once immediately if requested
+                if (options.FireImmediately)
                 {
-                    _ = _bus.Transmit(new[] { frame }.AsSpan(), 0);
+                    try
+                    {
+                        _ = _bus.Transmit(new[] { frame }.AsSpan(), 0);
+                    }
+                    catch { }
                 }
-                catch { }
-            }
 
-            // Program device auto transmit; repeat is managed by software monitor if finite
-            ApplyHardware(true, _frame, Period);
-        }
-        catch
-        {
-            // A constructor that throws is never Disposed by the caller: return the
-            // auto-send slot already taken so failed attempts cannot exhaust the pool.
-            try { _bus.FreeAutoSendIndex(_index); } catch { /* ignored */ }
-            throw;
+                // Program device auto transmit; repeat is managed by software monitor if finite
+                ApplyHardware(true, _frame, Period);
+                bus.RegisterPeriodicWhileLocked(this);
+            }
+            catch
+            {
+                // A constructor that throws is never Disposed by the caller: return the
+                // auto-send slot already taken so failed attempts cannot exhaust the pool.
+                try { _bus.FreeAutoSendIndex(_index); } catch { /* ignored */ }
+                throw;
+            }
         }
     }
 
     public TimeSpan Period { get; private set; }
     public int RepeatCount { get; private set; }
     public int RemainingCount { get; } = -1;
+    internal ushort Index => _index;
 
-    public void Stop()
-    {
-        if (_stopped) return;
-        _stopped = true;
-        try
-        {
-            StopHardware();
-        }
-        catch
-        {
-        }
-    }
+    public void Stop() => _bus.StopPeriodic(this);
 
     public void Update(CanFrame? frame = null, TimeSpan? period = null, int? repeatCount = null)
+        => _bus.UpdatePeriodic(this, frame, period, repeatCount);
+
+    internal void UpdateWhileLocked(CanFrame? frame, TimeSpan? period, int? repeatCount)
     {
         if (_stopped) throw new CanBusDisposedException();
 
-        // Validate frame type vs channel
-        if (frame?.FrameKind is CanFrameType.Can20 && _bus.Options.ProtocolMode is not CanProtocolMode.Can20)
+        // Validate frame type vs channel. A CAN FD channel also sends classic frames (auto_send).
+        if (frame?.FrameKind is CanFrameType.Can20 &&
+            _bus.Options.ProtocolMode is not (CanProtocolMode.Can20 or CanProtocolMode.CanFd))
             throw new CanFeatureNotSupportedException(CanFeature.CanClassic, _bus.Options.Features);
         if (frame?.FrameKind is CanFrameType.CanFd && _bus.Options.ProtocolMode is not CanProtocolMode.CanFd)
             throw new CanFeatureNotSupportedException(CanFeature.CanFd, _bus.Options.Features);
@@ -111,7 +113,21 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
     public void Dispose()
     {
         Stop();
-        _bus.FreeAutoSendIndex(_index);
+    }
+
+    internal void StopWhileLocked(bool stopHardware)
+    {
+        if (_stopped) return;
+        _stopped = true;
+        if (!stopHardware) return;
+        try
+        {
+            StopHardware();
+        }
+        catch
+        {
+            // Bus shutdown must continue even when a device rejects cleanup.
+        }
     }
 
     public event EventHandler? Completed
@@ -175,8 +191,10 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
             throw new NotSupportedException("Unsupported frame type for ZLG periodic transmit.");
         }
 
-
-        ZlgErr.ThrowIfError(ZLGCAN.ZCAN_SetValue(_bus.Handle.DeviceHandle, $"{chan}/apply_auto_send", "0"),
-            "ZCAN_SetValue(apply_auto_send)", _bus.Handle);
+        if (!_bus.AutoSendAppliesImmediately)
+        {
+            ZlgErr.ThrowIfError(ZLGCAN.ZCAN_SetValue(_bus.Handle.DeviceHandle, $"{chan}/apply_auto_send", "0"),
+                "ZCAN_SetValue(apply_auto_send)", _bus.Handle);
+        }
     }
 }

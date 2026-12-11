@@ -29,6 +29,10 @@ namespace CanKit.Adapter.ZLG
     public sealed class ZlgCanBus : ICanBus<ZlgBusRtConfigurator>, IOwnership
     {
         private readonly HashSet<int> _autoSendIndexes = new();
+        private readonly HashSet<ZlgPeriodicTx> _periodicTransmits = new();
+        private readonly ChannelSlot _channel;
+        private readonly bool _registered;
+        private int _disposeEntered;
         private readonly object _autoSendGate = new();
 
         private readonly IntPtr _devicePtr;
@@ -46,6 +50,8 @@ namespace CanKit.Adapter.ZLG
         private EventHandler<CanReceiveDataView>? _frameObserved;
 
         private bool _isDisposed;
+
+        private bool _txRejectLogged;
 
         private IDisposable? _owner;
 
@@ -89,90 +95,161 @@ namespace CanKit.Adapter.ZLG
                     try { _asyncRx.ExceptionOccured(ex); } catch { /*ignore*/ }
                 });
             CanKitLogger.LogInformation($"ZLG: Initializing channel '{Options.ChannelName?? Options.ChannelIndex.ToString()}', Mode={Options.ProtocolMode}...");
+            _channel = ChannelSlot.Acquire(_devicePtr + "|" + options.ChannelIndex);
             try
             {
-                ApplyConfig(options);
-
-                ZLGCAN.ZCAN_SetValue(_devicePtr, options.ChannelIndex+"/clear_auto_send", "0");
-                /*
-                if (ZLGCAN.ZCAN_GetDeviceInf(_devicePtr, out var deviceInfo) == ZlgErr.StatusOk)
+                // Opening and the last close of one native channel must not interleave: a close
+                // that still sees itself as the last user would reset the channel this bus has
+                // just started.
+                lock (_channel)
                 {
-                    if (deviceInfo.can_Num >= options.ChannelIndex)
+                    ApplyConfig(options);
+
+                    /*
+                    if (ZLGCAN.ZCAN_GetDeviceInf(_devicePtr, out var deviceInfo) == ZlgErr.StatusOk)
                     {
+                        if (deviceInfo.can_Num >= options.ChannelIndex)
+                        {
+                        }
                     }
-                }
-                */
-                ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG config = new ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG
-                {
-                    can_type = options.ProtocolMode == CanProtocolMode.Can20 ? 0U : 1U,
-                };
-                if (device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_100U ||
-                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_200U ||
-                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_400U ||
-                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_800U ||
-                    device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_MINI)
-                {
-                    config.can_type = 1U;
-                }
-                CanKitLogger.LogInformation($"ZLG: Initializing on '{options.ChannelIndex}', Mode={options.ProtocolMode}, Features={Options.Features}");
-                uint accCode = 0;
-                uint accMask = 0xffffffff;
-                byte filterIdType = 0;
-                if (options.Filter.FilterRules.Count > 0)
-                {
-                    if (options.Filter.FilterRules[0] is FilterRule.Mask mask)
+                    */
+                    ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG config = new ZLGCAN.ZCAN_CHANNEL_INIT_CONFIG
                     {
-                        accCode = mask.AccCode;
-                        accMask = mask.AccMask;
-                        filterIdType = (byte)mask.FilterIdType;
+                        can_type = options.ProtocolMode == CanProtocolMode.Can20 ? 0U : 1U,
+                    };
+                    if (device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_100U ||
+                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_200U ||
+                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_400U ||
+                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_800U ||
+                        device.Options.DeviceType == ZlgDeviceType.ZCAN_USBCANFD_MINI)
+                    {
+                        config.can_type = 1U;
                     }
+                    CanKitLogger.LogInformation($"ZLG: Initializing on '{options.ChannelIndex}', Mode={options.ProtocolMode}, Features={Options.Features}");
+                    uint accCode = 0;
+                    uint accMask = 0xffffffff;
+                    byte filterIdType = 0;
+                    if (options.Filter.FilterRules.Count > 0)
+                    {
+                        if (options.Filter.FilterRules[0] is FilterRule.Mask mask)
+                        {
+                            accCode = mask.AccCode;
+                            accMask = mask.AccMask;
+                            filterIdType = (byte)mask.FilterIdType;
+                        }
+                    }
+
+                    // `config.config` is a union: only the member selected by can_type may be written,
+                    // because filter/mode sit at different offsets in the two views.
+                    if (config.can_type == 0U)
+                    {
+                        config.config.can.acc_code = accCode;
+                        config.config.can.acc_mask = accMask;
+                        config.config.can.filter = filterIdType;
+                        // The USBCAN-xE-U family only defines 0 (normal) and 1 (listen-only) here.
+                        config.config.can.mode = IsXeUFamily
+                            ? (options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0)
+                            : (byte)options.WorkMode;
+                    }
+                    else
+                    {
+                        config.config.canfd.acc_code = accCode;
+                        config.config.canfd.acc_mask = accMask;
+                        config.config.canfd.filter = filterIdType;
+                        // canfd.mode only defines 0 (normal) and 1 (listen-only). Echo is requested per
+                        // frame through transmit_type and must not leak into this field.
+                        config.config.canfd.mode = options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0;
+                    }
+
+
+                    var handle = ZLGCAN.ZCAN_InitCAN(device.NativeHandler, (uint)Options.ChannelIndex, ref config);
+                    handle.SetDevice(device.NativeHandler.DangerousGetHandle());
+                    _handle = handle;
+                    NativeHandle = new BusNativeHandle(_handle.DangerousGetHandle());
+                    ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
+                    CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
+
+                    // The documented USBCAN-xE-U sequence goes straight from ZCAN_InitCAN to
+                    // ZCAN_StartCAN, so the channel is not reset in between on those devices.
+                    if (!IsXeUFamily)
+                    {
+                        try
+                        {
+                            Reset();
+                        }
+                        catch { /*ignore*/ }
+                    }
+
+                    ApplyConfigAfterInit(options);
+
+                    ZlgErr.ThrowIfError(ZLGCAN.ZCAN_StartCAN(_handle), nameof(ZLGCAN.ZCAN_StartCAN), _handle);
+
+                    // Drop periodic send tables left over from an earlier session. This runs after
+                    // ZCAN_StartCAN because setting the property before ZCAN_InitCAN makes the start
+                    // fail on classic devices. It is skipped for USBCAN-xE-U: on a USBCAN-2E-U the
+                    // channel neither sent nor received after this call, even when placed after the start.
+                    if (!IsXeUFamily)
+                    {
+                        TryClearAutoSend(options.ChannelIndex);
+                    }
+                    _transceiver = transceiver;
+                    CanKitLogger.LogDebug("ZLG: Initial options applied.");
+                    _channel.Users++;
+                    _registered = true;
                 }
 
-                // `config.config` is a union: only the member selected by can_type may be written,
-                // because filter/mode sit at different offsets in the two views.
-                if (config.can_type == 0U)
-                {
-                    config.config.can.acc_code = accCode;
-                    config.config.can.acc_mask = accMask;
-                    config.config.can.filter = filterIdType;
-                    config.config.can.mode = (byte)options.WorkMode;
-                }
-                else
-                {
-                    config.config.canfd.acc_code = accCode;
-                    config.config.canfd.acc_mask = accMask;
-                    config.config.canfd.filter = filterIdType;
-                    // canfd.mode only defines 0 (normal) and 1 (listen-only). Echo is requested per
-                    // frame through transmit_type and must not leak into this field.
-                    config.config.canfd.mode = options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0;
-                }
-
-
-                var handle = ZLGCAN.ZCAN_InitCAN(device.NativeHandler, (uint)Options.ChannelIndex, ref config);
-                CanKitLogger.LogInformation("ZLG: Initialize succeeded.");
-                handle.SetDevice(device.NativeHandler.DangerousGetHandle());
-                _handle = handle;
-                NativeHandle = new BusNativeHandle(_handle.DangerousGetHandle());
-                ZlgErr.ThrowIfInvalid(handle, nameof(ZLGCAN.ZCAN_InitCAN));
-
-                try
-                {
-                    Reset();
-                }
-                catch { /*ignore*/ }
-
-                ApplyConfigAfterInit(options);
-
-                ZlgErr.ThrowIfError(ZLGCAN.ZCAN_StartCAN(_handle), nameof(ZLGCAN.ZCAN_StartCAN), _handle);
-                _transceiver = transceiver;
-                CanKitLogger.LogDebug("ZLG: Initial options applied.");
+                StartReceiveLoop();
             }
-            catch (Exception ex) when (NativeLibraryLoad.IsFailure(ex))
+            catch (Exception ex)
             {
-                throw ZlgCanException.NativeLibraryNotFound("Open", ex);
+                // A constructor that throws is never disposed, so give the channel slot back here.
+                lock (_channel)
+                {
+                    if (_registered) _channel.Users--;
+                }
+                _channel.Release();
+                if (NativeLibraryLoad.IsFailure(ex))
+                    throw ZlgCanException.NativeLibraryNotFound("Open", ex);
+                throw;
+            }
+        }
+
+        // Shared state of one native channel. Opening the same endpoint twice yields two buses
+        // on one channel; the slot is their common lock and counts how many of them are open.
+        private sealed class ChannelSlot
+        {
+            private static readonly Dictionary<string, ChannelSlot> Slots = new();
+            private readonly string _key;
+            private int _holders;
+
+            private ChannelSlot(string key) => _key = key;
+
+            // Buses that completed their open sequence. Guarded by locking the slot.
+            public int Users;
+
+            public static ChannelSlot Acquire(string key)
+            {
+                lock (Slots)
+                {
+                    if (!Slots.TryGetValue(key, out var slot))
+                    {
+                        slot = new ChannelSlot(key);
+                        Slots[key] = slot;
+                    }
+                    slot._holders++;
+                    return slot;
+                }
             }
 
-            StartReceiveLoop();
+            // The slot stays registered while any bus holds it, including one that is still
+            // opening, so all of them keep locking the same object.
+            public void Release()
+            {
+                lock (Slots)
+                {
+                    if (--_holders == 0) Slots.Remove(_key);
+                }
+            }
         }
 
         public ZlgChannelHandle Handle => _handle;
@@ -184,10 +261,76 @@ namespace CanKit.Adapter.ZLG
 
         public BusNativeHandle NativeHandle { get; }
 
+        // PCI-50x0-U and USBCAN-xE-U share one property table in the ZLG manual (section 3.3.4):
+        // baud_rate before ZCAN_InitCAN, filters after it, clear_auto_send after ZCAN_StartCAN.
+        // They have no work_mode or initenal_resistance property.
+        private bool IsXeUFamily =>
+            _deviceType == ZlgDeviceKind.ZCAN_PCI5010U ||
+            _deviceType == ZlgDeviceKind.ZCAN_PCI5020U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_2E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_4E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_8E_U;
+
+        // Unlike the CAN FD families, these devices apply an auto_send entry immediately.
+        // Their property table does not expose apply_auto_send, so issuing it fails even
+        // though the entry itself was accepted.
+        internal bool AutoSendAppliesImmediately =>
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_2E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_4E_U ||
+            _deviceType == ZlgDeviceKind.ZCAN_USBCAN_8E_U;
+
+        // Sets a property whose rejection is not fatal and records the rejection for diagnosis.
+        private void SetOptionalValue(string name, string value)
+        {
+            var status = ZLGCAN.ZCAN_SetValue(_devicePtr, Options.ChannelIndex + "/" + name, value);
+            if (status != ZlgErr.StatusOk)
+            {
+                CanKitLogger.LogDebug($"ZLG: optional property '{name}'={value} was not applied (status {status}).");
+            }
+        }
+
+        // Logs the first rejected transmit of a streak so a channel that opens but cannot send
+        // is visible in the debug log without flooding it.
+        private int TraceTransmit(int accepted, bool hadFrames)
+        {
+            if (accepted > 0)
+            {
+                _txRejectLogged = false;
+            }
+            else if (hadFrames && !_txRejectLogged)
+            {
+                _txRejectLogged = true;
+                CanKitLogger.LogDebug(
+                    $"ZLG: transmit accepted no frames on channel {Options.ChannelIndex} " +
+                    $"(DeviceType={_deviceType}, WorkMode={Options.WorkMode}, Protocol={Options.ProtocolMode}).");
+            }
+            return accepted;
+        }
+
+        private void TryClearAutoSend(int channelIndex)
+        {
+            // Best effort: this only cleans up stale state, so a device that rejects the
+            // property must not prevent the channel from opening.
+            try
+            {
+                var status = ZLGCAN.ZCAN_SetValue(_devicePtr, channelIndex + "/clear_auto_send", "0");
+                if (status != ZlgErr.StatusOk)
+                {
+                    CanKitLogger.LogDebug($"ZLG: clear_auto_send was not applied (status {status}).");
+                }
+            }
+            catch (Exception ex) when (!NativeLibraryLoad.IsFailure(ex))
+            {
+                CanKitLogger.LogDebug($"ZLG: clear_auto_send failed: {ex.Message}");
+            }
+        }
+
         public void Reset()
         {
             ThrowIfDisposed();
             ZlgErr.ThrowIfError(ZLGCAN.ZCAN_ResetCAN(_handle), nameof(ZLGCAN.ZCAN_ResetCAN), _handle);
+            (_transceiver as ZlgCanFdTransceiver)?.ClearStaged();
         }
 
 
@@ -195,18 +338,42 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
             ZlgErr.ThrowIfError(ZLGCAN.ZCAN_ClearBuffer(_handle), nameof(ZLGCAN.ZCAN_ClearBuffer), _handle);
+            (_transceiver as ZlgCanFdTransceiver)?.ClearStaged();
         }
 
         public int Transmit(IEnumerable<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            return _transceiver.Transmit(this, frames);
+            if (frames is ICollection<CanFrame> known)
+            {
+                return TraceTransmit(_transceiver.Transmit(this, frames), known.Count > 0);
+            }
+
+            // A lazy sequence only reveals whether it had frames while it is enumerated.
+            var counted = new CountingFrames(frames);
+            return TraceTransmit(_transceiver.Transmit(this, counted), counted.Count > 0);
+        }
+
+        private sealed class CountingFrames(IEnumerable<CanFrame> inner) : IEnumerable<CanFrame>
+        {
+            public int Count { get; private set; }
+
+            public IEnumerator<CanFrame> GetEnumerator()
+            {
+                foreach (var frame in inner)
+                {
+                    Count++;
+                    yield return frame;
+                }
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
         }
 
         public int Transmit(ReadOnlySpan<CanFrame> frames, int _ = 0)
         {
             ThrowIfDisposed();
-            return _transceiver.Transmit(this, frames);
+            return TraceTransmit(_transceiver.Transmit(this, frames), frames.Length > 0);
         }
 
         public int Transmit(CanFrame[] frames, int _ = 0)
@@ -216,21 +383,26 @@ namespace CanKit.Adapter.ZLG
             => Transmit(frames.AsSpan());
 
         public int Transmit(in CanFrame frame)
-            => _transceiver.Transmit(this, frame);
+            => TraceTransmit(_transceiver.Transmit(this, frame), true);
 
         public IPeriodicTx TransmitPeriodic(CanFrame frame, PeriodicTxOptions options)
         {
             ThrowIfDisposed();
             if ((Options.Features & CanFeature.CyclicTx) != 0)
             {
-                if (GetAutoSendIndex(false) < MaxFilterCount)
+                lock (_autoSendGate)
                 {
-                    return new ZlgPeriodicTx(this, frame, options);
-                }
-                if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) == 0)
-                {
-                    throw new CanBusException(CanKitErrorCode.FeatureNotSupported,
-                        $"ZlgCan Bus only supported {MaxFilterCount} set of filters.");
+                    ThrowIfDisposed();
+                    if (GetAutoSendIndex(false) < MaxFilterCount)
+                    {
+                        // The constructor registers the transmit with this bus.
+                        return new ZlgPeriodicTx(this, frame, options);
+                    }
+                    if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) == 0)
+                    {
+                        throw new CanBusException(CanKitErrorCode.FeatureNotSupported,
+                            $"ZlgCan Bus only supported {MaxFilterCount} set of filters.");
+                    }
                 }
             }
             if ((Options.EnabledSoftwareFallback & CanFeature.CyclicTx) != 0)
@@ -287,30 +459,78 @@ namespace CanKit.Adapter.ZLG
 
         public void Dispose()
         {
-            if (_isDisposed)
+            // Atomic entry: two concurrent Dispose calls must not both give the channel back.
+            if (Interlocked.Exchange(ref _disposeEntered, 1) != 0)
             {
                 return;
             }
             try
             {
-                _isDisposed = true;
+                // Periodic operations use the same gate as creation and updates. Stop their
+                // hardware entries before the native device handle can be released or recycled.
+                lock (_autoSendGate)
+                {
+                    foreach (var periodic in _periodicTransmits)
+                    {
+                        periodic.StopWhileLocked(stopHardware: true);
+                    }
+                    _periodicTransmits.Clear();
+                    _autoSendIndexes.Clear();
+                    _isDisposed = true;
+                }
                 _asyncRx.Complete();
                 try
                 {
                     StopReceiveLoop();
-                    Reset();
                 }
                 catch (CanKitException ex)
                 {
-                    CanKitLogger.LogWarning("Failed to reset CAN channel during dispose.", ex);
+                    CanKitLogger.LogWarning("Failed to stop the receive loop during dispose.", ex);
                 }
             }
             finally
             {
-                try { _owner?.Dispose(); } catch { /*Ignored*/ }
-                _owner = null;
+                // Everything below must run even if stopping the loop or a log handler threw:
+                // otherwise the channel would stay on the bus and its slot would never be freed.
+                try
+                {
+                    ReleaseChannel();
+                }
+                finally
+                {
+                    try { _owner?.Dispose(); } catch { /*Ignored*/ }
+                    _owner = null;
+                }
+            }
+        }
+
+        private void ReleaseChannel()
+        {
+            uint? failedStatus = null;
+            try
+            {
+                // Reset() cannot be used here: the bus is already marked as disposed, so it would
+                // throw before reaching the driver and the channel would stay on the bus. A reset
+                // channel needs ZCAN_StartCAN again, so it is left alone while another bus still
+                // uses it.
+                lock (_channel)
+                {
+                    if (--_channel.Users == 0)
+                    {
+                        var status = ZLGCAN.ZCAN_ResetCAN(_handle);
+                        if (status != ZlgErr.StatusOk) failedStatus = status;
+                    }
+                }
+            }
+            finally
+            {
+                _channel.Release();
             }
 
+            if (failedStatus is not null)
+            {
+                CanKitLogger.LogWarning($"Failed to reset CAN channel during dispose (status {failedStatus}).");
+            }
         }
 
         public ZlgBusRtConfigurator Options { get; }
@@ -399,7 +619,9 @@ namespace CanKit.Adapter.ZLG
                         return BusState.ErrPassive;
                     if ((cs & (CanControllerStatus.RxWarning | CanControllerStatus.TxWarning)) != 0)
                         return BusState.ErrWarning;
-                    return BusState.None;
+                    // Error diagnostics without controller fault evidence do not
+                    // establish that the controller is error-active.
+                    return BusState.Unknown;
                 }
 
                 return BusState.Unknown;
@@ -496,15 +718,11 @@ namespace CanKit.Adapter.ZLG
                 ApplyBitRate(zlgOption);
             }
 
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/work_mode",
-                ((int)zlgOption.WorkMode).ToString());
-
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/initenal_resistance",
-                Options.InternalResistance ? "1" : "0");
+            if (!IsXeUFamily)
+            {
+                SetOptionalValue("work_mode", ((int)zlgOption.WorkMode).ToString());
+                SetOptionalValue("initenal_resistance", Options.InternalResistance ? "1" : "0");
+            }
 
             if ((Options.Features & CanFeature.TxRetryPolicy) != 0)
             {
@@ -519,10 +737,10 @@ namespace CanKit.Adapter.ZLG
         public void ApplyConfigAfterInit(ICanOptions options)
         {
             var zlgOption = (ZlgBusOptions)options;
-            ZLGCAN.ZCAN_SetValue(
-                _devicePtr,
-                Options.ChannelIndex + "/initenal_resistance",
-                Options.InternalResistance ? "1" : "0");
+            if (!IsXeUFamily)
+            {
+                SetOptionalValue("initenal_resistance", Options.InternalResistance ? "1" : "0");
+            }
             if (zlgOption.Filter.FilterRules.Count > 0)
             {
                 if (zlgOption.Filter.FilterRules[0] is FilterRule.Mask mask
@@ -615,7 +833,12 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
 
-            return (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            var count = (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            // A CAN FD channel keeps received classic frames in the separate CAN queue (type 0).
+            // Frames it already read but has not delivered yet are pending as well.
+            if (_transceiver is ZlgCanFdTransceiver fd)
+                count += (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, 0) + fd.StagedCount;
+            return count;
         }
 
         private void ThrowIfDisposed()
@@ -797,6 +1020,16 @@ namespace CanKit.Adapter.ZLG
 
         }
 
+        // Guards creation, update, stop and bus disposal of hardware periodic transmits.
+        internal object PeriodicGate => _autoSendGate;
+
+        // Caller holds PeriodicGate.
+        internal void RegisterPeriodicWhileLocked(ZlgPeriodicTx periodic)
+        {
+            ThrowIfDisposed();
+            _periodicTransmits.Add(periodic);
+        }
+
         internal int GetAutoSendIndex(bool add = true)
         {
             ThrowIfDisposed();
@@ -818,12 +1051,39 @@ namespace CanKit.Adapter.ZLG
 
         internal bool FreeAutoSendIndex(int index)
         {
-            ThrowIfDisposed();
             lock (_autoSendGate)
             {
                 return _autoSendIndexes.Remove(index);
             }
 
+        }
+
+        internal void StopPeriodic(ZlgPeriodicTx periodic)
+        {
+            lock (_autoSendGate)
+            {
+                periodic.StopWhileLocked(stopHardware: !_isDisposed);
+                // Stop and Dispose can both get here. Give the index back only once: after the
+                // first call it may already belong to a newer periodic transmit.
+                if (_periodicTransmits.Remove(periodic))
+                {
+                    _autoSendIndexes.Remove(periodic.Index);
+                }
+            }
+        }
+
+        internal void UpdatePeriodic(
+            ZlgPeriodicTx periodic,
+            CanFrame? frame,
+            TimeSpan? period,
+            int? repeatCount)
+        {
+            lock (_autoSendGate)
+            {
+                ThrowIfDisposed();
+                if (!_periodicTransmits.Contains(periodic)) throw new CanBusDisposedException();
+                periodic.UpdateWhileLocked(frame, period, repeatCount);
+            }
         }
 
         private int MaxFilterCount
