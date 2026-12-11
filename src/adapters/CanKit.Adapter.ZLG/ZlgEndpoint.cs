@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using CanKit.Abstractions.API.Can;
 using CanKit.Abstractions.API.Common;
 using CanKit.Abstractions.API.Common.Definitions;
@@ -114,48 +115,70 @@ internal static class ZlgEndpoint
         }
     }
 
-    public static unsafe IEnumerable<BusEndpointInfo> Enumerate()
+    public static IEnumerable<BusEndpointInfo> Enumerate()
     {
         try
         {
             if (!ZLGCAN.ZCLOUD_IsConnected()) return [];
-            var userData = Marshal.PtrToStructure<ZCLOUD_USER_DATA>(ZLGCAN.ZCLOUD_GetUserData(0));
-            List<BusEndpointInfo> infos = new();
-            for (ulong i = 0; i < userData.devCnt; i++)
-            {
-                var device = userData.devices[i];
-                for (var j = 0; j < device.channelCnt; j++)
-                {
-                    var chn = device.channels[j];
-                    infos.Add(new BusEndpointInfo()
-                    {
-                        Scheme = "zlg",
-                        DeviceType = ZlgDeviceType.ZCAN_CLOUD,
-                        Endpoint = $"zlg://ZCAN_CLOUD?index={device.devIndex}#ch{j}",
-                        Title = $"{device.name}-Channel{j} (ZLGCloud)",
-                        Meta =  new Dictionary<string, string>
-                    {
-                        { "devIndex" , $"{device.devIndex}" },
-                        { "chnIndex" , $"{j}" },
-                        { "devId" , $"{device.id}" },
-                        { "chnId" , $"{chn}" },
-                        { "devType" , $"{device.type}" },
-                        { "chnType" , $"{chn.type}" }, // 0-CAN，1-ISO CANFD，2-Non-ISO CANFD
-                        { "status" , $"{device.status}" },// 0: online, 1: offline
-                        { "name" , $"{device.name}" },
-                        { "serial" , $"{device.serial}" },
-                        { "fwVer" , $"{device.fwVer}" },
-                        { "hwVer" , $"{device.hwVer}" },
-                    }
-                    });
-                }
-            }
-            return infos;
+            return ReadCloudEndpoints(ZLGCAN.ZCLOUD_GetUserData(0));
         }
         catch
         {
             // Best-effort discovery: missing native SDK must not fail enumeration.
             return [];
         }
+    }
+
+    internal static IReadOnlyList<BusEndpointInfo> ReadCloudEndpoints(IntPtr userData)
+    {
+        if (userData == IntPtr.Zero) return [];
+        var data = Marshal.PtrToStructure<ZCLOUD_USER_DATA>(userData);
+        if (data.devCnt > ZCLOUD_MAX_DEVICES) return [];
+
+        var infos = new List<BusEndpointInfo>();
+        for (int i = 0; i < (int)data.devCnt; i++)
+        {
+            var device = data.devices[i];
+            if (device.channelCnt > ZCLOUD_MAX_CHANNEL) return [];
+
+            var name = ReadUtf8(device.name);
+            var id = ReadUtf8(device.id);
+            var type = ReadUtf8(device.type);
+            var serial = ReadUtf8(device.serial);
+            var firmware = ReadUtf8(device.fwVer);
+            var hardware = ReadUtf8(device.hwVer);
+            for (int j = 0; j < device.channelCnt; j++)
+            {
+                var channel = device.channels[j];
+                infos.Add(new BusEndpointInfo
+                {
+                    Scheme = "zlg",
+                    DeviceType = ZlgDeviceType.ZCAN_CLOUD,
+                    Endpoint = $"zlg://ZCAN_CLOUD?index={device.devIndex}#ch{j}",
+                    Title = $"{name}-Channel{j} (ZLGCloud)",
+                    Meta = new Dictionary<string, string>
+                    {
+                        ["devIndex"] = $"{device.devIndex}",
+                        ["chnIndex"] = $"{j}",
+                        ["devId"] = id,
+                        ["chnId"] = $"{channel}",
+                        ["devType"] = type,
+                        ["chnType"] = $"{channel.type}",
+                        ["status"] = $"{device.status}",
+                        ["name"] = name,
+                        ["serial"] = serial,
+                        ["fwVer"] = firmware,
+                        ["hwVer"] = hardware
+                    }
+                });
+            }
+        }
+        return infos;
+    }
+
+    private static string ReadUtf8(byte[] field)
+    {
+        int terminator = Array.IndexOf(field, (byte)0);
+        return Encoding.UTF8.GetString(field, 0, terminator < 0 ? field.Length : terminator);
     }
 }
