@@ -140,11 +140,13 @@ public sealed class VectorFdTransceiver : IVectorTransceiver
                 data = BuildReceiveData(nativeEvent.TagData.CanRxOkMsg, bus, timeSpan, false);
                 return true;
             case VxlApi.XL_CAN_EV_TAG_TX_OK:
-                if (receiveEcho)
+                if (!receiveEcho)
                 {
-                    data = BuildReceiveData(nativeEvent.TagData.CanTxOkMsg, bus, timeSpan, true);
+                    return false;
                 }
-                return false;
+
+                data = BuildReceiveData(nativeEvent.TagData.CanTxOkMsg, bus, timeSpan, true);
+                return true;
             case VxlApi.XL_CAN_EV_TAG_CHIP_STATE:
                 errorInfo = BuildChipState(nativeEvent.TagData.ChipState);
                 return true;
