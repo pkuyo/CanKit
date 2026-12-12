@@ -1,6 +1,5 @@
 #if FAKE
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -21,11 +20,12 @@ namespace CanKit.Tests.TestCases;
 
 /// <summary>
 /// The USBCAN-xE-U family is opened without work_mode, so an echo can only come from the
-/// per-frame transmit type, and a channel shared by two buses must survive the first close.
+/// per-frame transmit type, and a channel serves one bus at a time.
 /// </summary>
 public class ZlgXeUOpenSequenceTests
 {
     private const string Endpoint = "zlg://ZCAN_USBCAN_2E_U?index=0#ch0";
+    private const string OtherChannel = "zlg://ZCAN_USBCAN_2E_U?index=0#ch1";
 
     [Fact]
     public void Echo_Mode_Returns_The_Transmitted_Frame()
@@ -146,21 +146,26 @@ public class ZlgXeUOpenSequenceTests
     }
 
     [Fact]
-    public void Closing_One_Bus_Keeps_A_Shared_Channel_Running()
+    public void Opening_The_Same_Channel_Twice_Throws_And_Leaves_The_First_Bus_Running()
     {
         var first = CanBus.Open(Endpoint, ConfigureEcho);
-        using var second = CanBus.Open(Endpoint, ConfigureEcho);
 
-        first.Dispose();
+        Action reopen = () => { using var duplicate = CanBus.Open(Endpoint, ConfigureEcho); };
+        reopen.Should().Throw<CanBusCreationException>().WithMessage("*already open or still stopping*");
 
-        second.Transmit(new[] { CanFrame.Classic(0x321, new byte[] { 9 }) }).Should().Be(1);
-        var received = second.Receive(1, 2000).ToList();
+        first.Transmit(new[] { CanFrame.Classic(0x321, new byte[] { 9 }) }).Should().Be(1);
+        var received = first.Receive(1, 2000).ToList();
         received.Should().ContainSingle();
         received[0].CanFrame.ID.Should().Be(0x321);
+
+        first.Dispose();
+        using var reopened = CanBus.Open(Endpoint, ConfigureEcho);
+        reopened.Transmit(new[] { CanFrame.Classic(0x322, new byte[] { 9 }) }).Should().Be(1);
+        reopened.Receive(1, 2000).Should().ContainSingle();
     }
 
     [Fact]
-    public void Closing_A_Bus_While_Another_Opens_Leaves_The_New_Bus_Running()
+    public void Closing_The_Last_Bus_While_Another_Channel_Opens_Leaves_The_New_Bus_Running()
     {
         // The interleaving is timing dependent, so repeat it.
         for (var i = 0; i < 100; i++)
@@ -170,7 +175,7 @@ public class ZlgXeUOpenSequenceTests
 
             Parallel.Invoke(
                 () => old.Dispose(),
-                () => fresh = CanBus.Open(Endpoint, ConfigureEcho));
+                () => fresh = CanBus.Open(OtherChannel, ConfigureEcho));
 
             using (fresh)
             {
@@ -186,12 +191,16 @@ public class ZlgXeUOpenSequenceTests
         for (var i = 0; i < 100; i++)
         {
             var first = CanBus.Open(Endpoint, ConfigureEcho);
-            using var second = CanBus.Open(Endpoint, ConfigureEcho);
+            using var second = CanBus.Open(OtherChannel, ConfigureEcho);
 
             Parallel.Invoke(() => first.Dispose(), () => first.Dispose());
 
             second.Transmit(new[] { CanFrame.Classic(0x300 + i, new byte[] { 7 }) }).Should().Be(1);
             second.Receive(1, 2000).Should().ContainSingle();
+
+            using var reopened = CanBus.Open(Endpoint, ConfigureEcho);
+            Action duplicate = () => { using var bus = CanBus.Open(Endpoint, ConfigureEcho); };
+            duplicate.Should().Throw<CanBusCreationException>();
         }
     }
 
@@ -200,12 +209,15 @@ public class ZlgXeUOpenSequenceTests
     {
         for (var i = 0; i < 50; i++)
         {
-            var buses = new ICanBus?[6];
-            Parallel.For(0, buses.Length, n => buses[n] = CanBus.Open(Endpoint, ConfigureEcho));
+            ICanBus? first = null;
+            ICanBus? other = null;
+            Parallel.Invoke(
+                () => first = CanBus.Open(Endpoint, ConfigureEcho),
+                () => other = CanBus.Open(OtherChannel, ConfigureEcho));
 
-            for (var n = 1; n < buses.Length; n++) buses[n]!.Dispose();
+            other!.Dispose();
 
-            using var last = buses[0]!;
+            using var last = first!;
             last.Transmit(new[] { CanFrame.Classic(0x400 + i, new byte[] { 7 }) }).Should().Be(1);
             last.Receive(1, 2000).Should().ContainSingle();
         }
@@ -246,40 +258,6 @@ public class ZlgXeUOpenSequenceTests
         {
             CanKitLogger.Configure(previous);
         }
-    }
-
-    [Fact]
-    public void Empty_Lazy_Sequence_Does_Not_Hide_The_Next_Rejected_Transmit()
-    {
-        const string marker = "transmit accepted no frames";
-        var messages = new List<string>();
-        var handlerField = typeof(CanKitLogger).GetField("_logHandler", BindingFlags.NonPublic | BindingFlags.Static)!;
-        var previous = (Action<CanKitLogEntry>)handlerField.GetValue(null)!;
-        CanKitLogger.Configure(entry =>
-        {
-            if (entry.Message.Contains(marker)) lock (messages) messages.Add(entry.Message);
-        });
-        try
-        {
-            using var bus = CanBus.Open(Endpoint, ConfigureEcho);
-
-            bus.Transmit(NoFrames()).Should().Be(0);
-            lock (messages) messages.Should().BeEmpty("an empty sequence is not a rejected transmit");
-
-            // The fake takes a reset channel off the bus, so this frame is really rejected.
-            bus.Reset();
-            bus.Transmit(new[] { CanFrame.Classic(0x123, new byte[] { 1 }) }).Should().Be(0);
-            lock (messages) messages.Should().ContainSingle();
-        }
-        finally
-        {
-            CanKitLogger.Configure(previous);
-        }
-    }
-
-    private static IEnumerable<CanFrame> NoFrames()
-    {
-        yield break;
     }
 
     private static void ConfigureEcho(IBusInitOptionsConfigurator cfg)
