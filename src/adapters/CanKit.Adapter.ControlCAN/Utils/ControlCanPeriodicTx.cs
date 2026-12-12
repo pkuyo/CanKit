@@ -155,6 +155,14 @@ public sealed class ControlCanPeriodicTx : IPeriodicTx
     public TimeSpan Period { get; private set; }
     public int RepeatCount { get; private set; }
     public int RemainingCount { get; } = -1;
+    /// <inheritdoc />
+    public event EventHandler<Exception>? Faulted
+    {
+        // Native scheduling has no software transmit worker to report faults.
+        add { }
+        remove { }
+    }
+
     public event EventHandler? Completed
     {
         add

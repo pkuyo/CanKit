@@ -125,6 +125,14 @@ public sealed class KvaserPeriodicTx : IPeriodicTx
         StartRun(remaining);
     }
 
+    /// <inheritdoc />
+    public event EventHandler<Exception>? Faulted
+    {
+        // Native scheduling has no software transmit worker to report faults.
+        add { }
+        remove { }
+    }
+
     public event EventHandler? Completed
     {
         add => throw new NotSupportedException("Kvaser hardware periodic Completed event is not supported.");
