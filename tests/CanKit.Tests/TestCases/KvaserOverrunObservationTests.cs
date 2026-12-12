@@ -462,18 +462,54 @@ public class KvaserOverrunObservationTests
         bus.Reset();
         Canlib.GetNotificationMask(bus.Handle).Should().Be(0, "Reset does not restart the stopped receiver");
         Canlib.InjectReceiveFrame(bus.Handle, 0x321, new byte[] { 2 }, 0);
-        using var cancelLaterRead = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var laterRead = bus.ReceiveAsync(1, -1, cancelLaterRead.Token);
-        await Task.Delay(25, TestContext.Current.CancellationToken);
-        laterRead.IsCompleted.Should().BeFalse("the earlier exception was a one-shot notification");
-        cancelLaterRead.Cancel();
-        (await laterRead).Should().BeEmpty();
+        var token = TestContext.Current.CancellationToken;
+        Func<Task> laterRead = () => CompleteWithin(bus.ReceiveAsync(1, -1, token));
+        (await laterRead.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(failure);
+        await using var stream = bus.GetFramesAsync(token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
+        Func<Task> laterStream = () => CompleteWithin(stream.MoveNextAsync().AsTask());
+        (await laterStream.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(failure);
 
         bus.Dispose();
         using var reopened = Open(fd);
         var afterReopen = reopened.ReceiveAsync(1, 5000, TestContext.Current.CancellationToken);
         Canlib.InjectReceiveFrame(reopened.Handle, 0x456, new byte[] { 3 }, fd ? Canlib.canFDMSG_FDF : 0);
         (await afterReopen).Should().ContainSingle().Which.CanFrame.ID.Should().Be(0x456);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Terminal_Read_Failure_Preserves_Buffer_Until_Read_Or_Disposed(bool fd, bool dispose)
+    {
+        var allocator = new CountingBufferAllocator();
+        using var bus = Open(fd, configure: cfg => cfg.BufferAllocator(allocator));
+        var notified = new TaskCompletionSource<(Exception Error, Task Loop)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bus.FaultOccurred += (_, error) => notified.TrySetResult((error, bus.ReceiveLoopTask!));
+        bus.FrameObserved += (_, _) => Canlib.SetReadResult(bus.Handle, Canlib.canStatus.canERR_DRIVER);
+        var token = TestContext.Current.CancellationToken;
+
+        // The native read result changes inside the callback, then this frame is published
+        // before the next native read fails. No asynchronous reader is active yet.
+        Canlib.InjectReceiveFrame(bus.Handle, 0x321, new byte[] { 9 }, fd ? Canlib.canFDMSG_FDF : 0);
+        await CompleteWithin(notified.Task);
+        var (error, loop) = await notified.Task;
+        await CompleteWithin(loop);
+        allocator.Outstanding.Should().Be(1);
+
+        if (dispose)
+        {
+            bus.Dispose();
+        }
+        else
+        {
+            var frame = (await bus.ReceiveAsync(2, 0, token)).Should().ContainSingle().Which.CanFrame;
+            try { frame.ID.Should().Be(0x321); }
+            finally { frame.Dispose(); }
+            Func<Task> read = () => bus.ReceiveAsync(1, 0, token);
+            (await read.Should().ThrowAsync<KvaserCanException>()).Which.Should().BeSameAs(error);
+        }
+        allocator.Outstanding.Should().Be(0);
     }
 
     private static async Task CompleteWithin(Task task)

@@ -90,13 +90,12 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
             },
             raiseFault: ex =>
             {
+                _asyncRx.Complete(ex);
                 Interlocked.CompareExchange(ref _startupFailure, ex, null);
                 try { var snap = Volatile.Read(ref FaultOccurred); snap?.Invoke(this, ex); } catch { /*ignore*/  }
             },
-            stopBackground: () =>
-            {
-                Dispose();
-            },
+            // Release the native channel after a fault without disposing its receive queue.
+            stopBackground: CleanupChannel,
             failAsyncReceivers: ex =>
             {
                 try { _asyncRx.ExceptionOccured(ex); } catch { /*ignore*/ }
@@ -140,7 +139,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         }
         catch (Exception ex)
         {
-            CleanupChannel();
+            Dispose();
             if (NativeLibraryLoad.IsFailure(ex))
                 throw ControlCanException.NativeLibraryNotFound("Open", ex);
             throw;
@@ -223,7 +222,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
     /// <exception cref="CanBusConfigurationException">The channel has already been initialized.</exception>
     public void ApplyConfigAfterInit(IBusOptions options)
     {
-        ThrowIfDisposed();
+        ThrowIfNativeChannelStopped();
         throw new CanBusConfigurationException(
             "ControlCAN filters cannot be changed on an initialized bus. Close and reopen the channel with the new filters.");
     }
@@ -266,7 +265,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         using var operation = EnterNativeOperation();
         lock (_receiveGate)
         {
-            ThrowIfDisposed();
+            ThrowIfNativeChannelStopped();
             ControlCanErr.ThrowIfErr(CcApi.VCI_ClearBuffer(_rawDevType, _devIndex, CanIndex), "VCI_ClearBuffer()", this);
             // Invalidate frames already held by the receive iterator as well as queued frames.
             unchecked { _receiveGeneration++; }
@@ -296,7 +295,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
 
     public IPeriodicTx TransmitPeriodic(CanFrame frame, PeriodicTxOptions options)
     {
-        ThrowIfDisposed();
+        ThrowIfNativeChannelStopped();
         if ((Options.Features & CanFeature.CyclicTx) != 0)
         {
             if (GetAutoSendIndex(false) < 32)
@@ -422,6 +421,8 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         // Release pending readers even when native cleanup must wait for active operations.
         // A terminal receive failure must not turn into a successful empty read during shutdown.
         _asyncRx.Complete(Volatile.Read(ref _startupFailure));
+        // Explicit disposal owns the unread frames, even if a fault already released the channel.
+        DiscardQueuedFrames();
         CleanupChannel();
     }
 
@@ -455,7 +456,6 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
             if (cts != null) TryCleanup("dispose receive cancellation", cts.Dispose);
             lock (_receiveGate)
             {
-                TryCleanup("clear receive queue", DiscardQueuedFrames);
                 if (_channelInitialized)
                 {
                     DisableAutoSendEntries();
@@ -511,11 +511,17 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         if (Volatile.Read(ref _disposeRequested) != 0) throw new CanBusDisposedException();
     }
 
+    private void ThrowIfNativeChannelStopped()
+    {
+        ThrowIfDisposed();
+        if (_exceptions.IsFaulted) throw new CanBusDisposedException();
+    }
+
     internal NativeOperation EnterNativeOperation()
     {
         lock (_lifecycleGate)
         {
-            ThrowIfDisposed();
+            ThrowIfNativeChannelStopped();
             _activeNativeOperations++;
             return new NativeOperation(this);
         }
@@ -618,6 +624,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
         catch (Exception ex)
         {
             // 非预期异常：记录日志，通知故障并退出循环
+            _asyncRx.Complete(ex);
             _exceptions.Report(
                 ex,
                 CanExceptionSource.BackgroundLoop,
