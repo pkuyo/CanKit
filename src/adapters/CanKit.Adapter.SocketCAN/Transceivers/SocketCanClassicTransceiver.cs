@@ -312,11 +312,12 @@ public sealed class SocketCanClassicTransceiver : ITransceiver
         }
         bool ext = (fr->can_id & Libc.CAN_EFF_FLAG) != 0;
         bool rtr = (fr->can_id & Libc.CAN_RTR_FLAG) != 0;
+        bool err = (fr->can_id & Libc.CAN_ERR_FLAG) != 0;
         var rawId = ((fr->can_id & Libc.CAN_EFF_FLAG) != 0)
             ? (fr->can_id & Libc.CAN_EFF_MASK)
             : (fr->can_id & Libc.CAN_SFF_MASK);
         var re = new CanReceiveData(CanFrame.Classic((int)rawId, data, ext, rtr,
-            bus.Options.BufferAllocator.FrameNeedDispose))
+            bus.Options.BufferAllocator.FrameNeedDispose, err))
         {
             ReceiveTimestamp = tsSpan,
             IsEcho = (flag & Libc.MSG_CONFIRM) != 0
