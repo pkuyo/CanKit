@@ -17,6 +17,7 @@
 
 ### Fixed
 
+* ControlCAN `Reset()` left the channel stopped after `VCI_ResetCAN`. It now restarts the channel with `VCI_StartCAN` and discards queued receives, the same way `ClearBuffer()` invalidates them. Opening and public reset both restore configured hardware range filters before starting the channel. If reprogramming a filter fails, reset reports the error and leaves the channel stopped. Not yet verified on real ControlCAN hardware.
 * Kvaser applies `TimerScaleMicroseconds` with a direct `canIoCtl(canIOCTL_SET_TIMER_SCALE)` call instead of reflection, so the setting survives trimming and NativeAOT. A failing call is logged as a warning instead of being silently skipped.
 * Kvaser leaked the rented payload buffer of received error frames and of frames rejected by the software range filter when a pooled `BufferAllocator` was configured. Both frames are now disposed before being skipped.
 * PCAN now reports `ErrActive` for an explicit normal controller status, `ErrWarning` for both `BusLight` and `BusWarning`, and `Unknown` for unrecognized status errors. Kvaser reports `Unknown` when its controller-status query fails, so unavailable status cannot be mistaken for recovery.

@@ -31,6 +31,7 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
     private readonly ITransceiver _transceiver;
     private readonly ControlCanDevice _device;
     private readonly ControlCanRangeFilterTable _rangeFilters;
+    private readonly ControlCanFilterPlan _filterPlan;
     private EventHandler<CanReceiveData>? _frameReceived;
     private EventHandler<CanReceiveDataView>? _frameObserved;
     private EventHandler<ICanErrorInfo>? _errorOccurred;
@@ -108,14 +109,14 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
 
         // Build and validate the complete filter snapshot before any native channel changes.
         _rangeFilters = new ControlCanRangeFilterTable(this, device);
-        var filterPlan = ControlCanFilterPlanner.Prepare(options, _rangeFilters.IsSupported);
+        _filterPlan = ControlCanFilterPlanner.Prepare(options, _rangeFilters.IsSupported);
         var (t0, t1) = MapBaudRate(options.BitTiming);
         var cfg = new CcApi.VCI_INIT_CONFIG
         {
-            AccCode = filterPlan.AccCode,
-            AccMask = filterPlan.AccMask,
+            AccCode = _filterPlan.AccCode,
+            AccMask = _filterPlan.AccMask,
             // Filter selects single/dual acceptance mode, not the CAN ID format.
-            Filter = filterPlan.Mode == ControlCanFilterMode.HardwareMask ? (byte)1 : (byte)0,
+            Filter = _filterPlan.Mode == ControlCanFilterMode.HardwareMask ? (byte)1 : (byte)0,
             Timing0 = t0,
             Timing1 = t1,
             Mode = options.WorkMode == ChannelWorkMode.ListenOnly ? (byte)1 : (byte)0,
@@ -130,8 +131,11 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
             if (CcApi.VCI_InitCAN(_rawDevType, _devIndex, (uint)Options.ChannelIndex, ref cfg) == 0)
                 throw new CanBusCreationException("VCI_InitCAN failed.");
             _channelInitialized = true;
-            Reset();
-            ApplyFilterPlan(filterPlan);
+            // Public Reset() also restarts the channel. Opening must reset, apply
+            // filters, then start, because some firmware clears range tables on ResetCAN.
+            using (EnterNativeOperation())
+                ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
+            ApplyFilterPlan(_filterPlan);
             if (CcApi.VCI_StartCAN(_rawDevType, _devIndex, (uint)Options.ChannelIndex) == 0)
                 throw new CanBusCreationException("VCI_StartCAN failed.");
 
@@ -230,6 +234,18 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
 
     private void ApplyFilterPlan(ControlCanFilterPlan plan)
     {
+        ApplyRangeFilterPlan(plan);
+        Volatile.Write(ref _softwareFilterPredicate, plan.SoftwarePredicate);
+        if (plan.Mode == ControlCanFilterMode.Software)
+        {
+            CanKitLogger.LogInformation($"ControlCAN: Evaluating {plan.Rules.Length} filter rules in software; " +
+                                        "the hardware filter is open, hardware range filtering is unused, " +
+                                        "and all bus traffic reaches the receive queue.");
+        }
+    }
+
+    private void ApplyRangeFilterPlan(ControlCanFilterPlan plan)
+    {
         _rangeFilters.Clear();
         if (plan.Mode == ControlCanFilterMode.HardwareRanges)
         {
@@ -245,20 +261,25 @@ public sealed class ControlCanBus : ICanBus<ControlCanBusRtConfigurator>, IOwner
                 throw;
             }
         }
-
-        Volatile.Write(ref _softwareFilterPredicate, plan.SoftwarePredicate);
-        if (plan.Mode == ControlCanFilterMode.Software)
-        {
-            CanKitLogger.LogInformation($"ControlCAN: Evaluating {plan.Rules.Length} filter rules in software; " +
-                                        "the hardware filter is open, hardware range filtering is unused, " +
-                                        "and all bus traffic reaches the receive queue.");
-        }
     }
 
     public void Reset()
     {
         using var operation = EnterNativeOperation();
-        ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
+        lock (_receiveGate)
+        {
+            ThrowIfDisposed();
+            ControlCanErr.ThrowIfErr(CcApi.VCI_ResetCAN(_rawDevType, _devIndex, CanIndex), "VCI_ResetCAN()", this);
+            // Invalidate queued and in-flight receives before restarting, so a frame
+            // that arrives after StartCAN is not discarded with the pre-reset queue.
+            unchecked { _receiveGeneration++; }
+            DiscardQueuedFrames();
+            // The firmware may either retain or clear the table. Replace it from
+            // the opening snapshot before starting, never restart without the filter.
+            if (_filterPlan.Mode == ControlCanFilterMode.HardwareRanges)
+                ApplyRangeFilterPlan(_filterPlan);
+            ControlCanErr.ThrowIfErr(CcApi.VCI_StartCAN(_rawDevType, _devIndex, CanIndex), "VCI_StartCAN()", this);
+        }
     }
 
     public void ClearBuffer()
