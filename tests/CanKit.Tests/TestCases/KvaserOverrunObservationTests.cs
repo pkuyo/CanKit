@@ -78,6 +78,8 @@ public class KvaserOverrunObservationTests
         error.RawErrorCode.Should().Be((uint)flags);
         error.Direction.Should().Be(FrameDirection.Rx);
         error.DeviceTimeSpan.Should().Be(received[0].ReceiveTimestamp);
+        error.SystemTimestamp.Kind.Should().Be(DateTimeKind.Utc);
+        received[0].SystemTimestamp.Kind.Should().Be(DateTimeKind.Utc);
         error.Frame.Should().BeNull("the diagnostic does not borrow the data frame's buffer");
     }
 
