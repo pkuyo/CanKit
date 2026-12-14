@@ -12,6 +12,7 @@
   <ItemGroup Condition="'$(UseLocalProjectReferences)' == 'true'">
     <ProjectReference Include="..\..\src\core\CanKit.Abstractions\CanKit.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\core\CanKit.Core\CanKit.Core.csproj" />
+    <ProjectReference Include="..\..\src\adapters\CanKit.Adapter.CANsub\CanKit.Adapter.CANsub.csproj" />
     <ProjectReference Include="..\..\src\adapters\CanKit.Adapter.Candlelight\CanKit.Adapter.Candlelight.csproj" />
     <ProjectReference Include="..\..\src\adapters\CanKit.Adapter.ControlCAN\CanKit.Adapter.ControlCAN.csproj" />
     <ProjectReference Include="..\..\src\adapters\CanKit.Adapter.Kvaser\CanKit.Adapter.Kvaser.csproj" />
@@ -25,6 +26,7 @@
   <ItemGroup Condition="'$(UseLocalProjectReferences)' != 'true'">
     <PackageReference Include="CanKit.Abstractions" Version="$(CanKitAbstractionsVersion)" />
     <PackageReference Include="CanKit.Core" Version="$(CanKitCoreVersion)" />
+    <PackageReference Include="CanKit.Adapter.CANsub" Version="$(CanKitAdapterCANsubVersion)" />
     <PackageReference Include="CanKit.Adapter.Candlelight" Version="$(CanKitAdapterCandlelightVersion)" />
     <PackageReference Include="CanKit.Adapter.ControlCAN" Version="$(CanKitAdapterControlCANVersion)" />
     <PackageReference Include="CanKit.Adapter.Kvaser" Version="$(CanKitAdapterKvaserVersion)" />

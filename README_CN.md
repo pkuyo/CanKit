@@ -20,7 +20,7 @@
 
 支持通过 Endpoint 字符串或强类型入口打开总线，并在不同适配器上提供尽可能一致的收发、过滤、周期发送、错误帧与诊断体验。
 
- - **适配厂商**：vxlApi(Vector), PCAN-Basic (Peak CAN), CANlib(Kvaser), SocketCAN (Linux), ZLG(周立功), ControlCAN(广成，创芯，周立功)
+ - **适配厂商**：vxlApi(Vector), PCAN-Basic (Peak CAN), CANlib(Kvaser), SocketCAN (Linux), ZLG(周立功), ControlCAN(广成，创芯，周立功), CANsub (CSS Electronics)
 
  ----
 
@@ -44,6 +44,7 @@ dotnet add package CanKit.Adapter.SocketCAN
 dotnet add package CanKit.Adapter.ZLG
 dotnet add package CanKit.Adapter.ControlCAN
 dotnet add package CanKit.Adapter.Virtual
+dotnet add package CanKit.Adapter.CANsub
 ```
 
 > 注：驱动/运行库需按各厂商要求单独安装（见下方“适配器说明”）。
@@ -81,6 +82,7 @@ dotnet add package CanKit.Adapter.Virtual
 - SocketCAN (Linux): `socketcan://can0`
 - ZLG: `zlg://USBCANFD-200U?index=0#ch1`
 - Virtual: `virtual://alpha/0`
+- CANsub: `cansub://192.168.1.10/1`
 - Vector: `vector://YourAppName/0`
 - ControlCAN: `controlcan://USBCAN2index=0#ch0`
 

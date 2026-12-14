@@ -330,6 +330,7 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
             ZlgErr.ThrowIfError(ZLGCAN.ZCAN_ResetCAN(_handle), nameof(ZLGCAN.ZCAN_ResetCAN), _handle);
+            (_transceiver as ZlgCanFdTransceiver)?.ClearStaged();
         }
 
 
@@ -337,6 +338,7 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
             ZlgErr.ThrowIfError(ZLGCAN.ZCAN_ClearBuffer(_handle), nameof(ZLGCAN.ZCAN_ClearBuffer), _handle);
+            (_transceiver as ZlgCanFdTransceiver)?.ClearStaged();
         }
 
         public int Transmit(IEnumerable<CanFrame> frames, int _ = 0)
@@ -617,7 +619,9 @@ namespace CanKit.Adapter.ZLG
                         return BusState.ErrPassive;
                     if ((cs & (CanControllerStatus.RxWarning | CanControllerStatus.TxWarning)) != 0)
                         return BusState.ErrWarning;
-                    return BusState.None;
+                    // Error diagnostics without controller fault evidence do not
+                    // establish that the controller is error-active.
+                    return BusState.Unknown;
                 }
 
                 return BusState.Unknown;
@@ -829,7 +833,12 @@ namespace CanKit.Adapter.ZLG
         {
             ThrowIfDisposed();
 
-            return (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            var count = (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, (byte)((byte)(Options.ProtocolMode)-1));
+            // A CAN FD channel keeps received classic frames in the separate CAN queue (type 0).
+            // Frames it already read but has not delivered yet are pending as well.
+            if (_transceiver is ZlgCanFdTransceiver fd)
+                count += (int)ZLGCAN.ZCAN_GetReceiveNum(_handle, 0) + fd.StagedCount;
+            return count;
         }
 
         private void ThrowIfDisposed()

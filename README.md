@@ -19,7 +19,7 @@
 
 It supports opening buses via endpoint strings or strongly-typed helpers, and exposes common operations (send/receive, filters, periodic TX, error monitoring) across adapters.
 
-- Adapters: PCAN-Basic (Peak CAN), CANlib (Kvaser), SocketCAN (Linux), ZLG, Candlelight, ControlCAN, Vector, Virtual
+- Adapters: PCAN-Basic (Peak CAN), CANlib (Kvaser), SocketCAN (Linux), ZLG, CANsub (CSS Electronics), Candlelight, ControlCAN, Vector, Virtual
 
 For Chinese readers, see: [README_CN.md](README_CN.md)
 
@@ -64,6 +64,7 @@ dotnet add package CanKit.Adapter.Candlelight
 dotnet add package CanKit.Adapter.SocketCAN
 dotnet add package CanKit.Adapter.ZLG
 dotnet add package CanKit.Adapter.Virtual
+dotnet add package CanKit.Adapter.CANsub
 ```
 
 
@@ -77,6 +78,7 @@ Open a bus using an endpoint string, then send/receive frames. Examples:
 - SocketCAN (Linux): `socketcan://can0`
 - ZLG: `zlg://USBCANFD-200U?index=0#ch1`
 - Virtual: `virtual://alpha/0`
+- CANsub: `cansub://192.168.1.10/1` (device hostname or IP, channel 1-4)
 - Vector: `vector://YourAppName/0`
 - ControlCAN: `controlcan://USBCAN2index=0#ch0`
 

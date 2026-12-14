@@ -32,8 +32,9 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
                 "ZLG periodic transmit does not support finite Repeat values; use Repeat = -1.");
         }
 
-        // Validate frame type vs channel
-        if (frame.FrameKind is CanFrameType.Can20 && bus.Options.ProtocolMode is not CanProtocolMode.Can20)
+        // Validate frame type vs channel. A CAN FD channel also sends classic frames (auto_send).
+        if (frame.FrameKind is CanFrameType.Can20 &&
+            bus.Options.ProtocolMode is not (CanProtocolMode.Can20 or CanProtocolMode.CanFd))
             throw new CanFeatureNotSupportedException(CanFeature.CanClassic, bus.Options.Features);
         if (frame.FrameKind is CanFrameType.CanFd && bus.Options.ProtocolMode is not CanProtocolMode.CanFd)
             throw new CanFeatureNotSupportedException(CanFeature.CanFd, bus.Options.Features);
@@ -90,8 +91,9 @@ public sealed class ZlgPeriodicTx : IPeriodicTx
     {
         if (_stopped) throw new CanBusDisposedException();
 
-        // Validate frame type vs channel
-        if (frame?.FrameKind is CanFrameType.Can20 && _bus.Options.ProtocolMode is not CanProtocolMode.Can20)
+        // Validate frame type vs channel. A CAN FD channel also sends classic frames (auto_send).
+        if (frame?.FrameKind is CanFrameType.Can20 &&
+            _bus.Options.ProtocolMode is not (CanProtocolMode.Can20 or CanProtocolMode.CanFd))
             throw new CanFeatureNotSupportedException(CanFeature.CanClassic, _bus.Options.Features);
         if (frame?.FrameKind is CanFrameType.CanFd && _bus.Options.ProtocolMode is not CanProtocolMode.CanFd)
             throw new CanFeatureNotSupportedException(CanFeature.CanFd, _bus.Options.Features);

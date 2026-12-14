@@ -8,6 +8,7 @@
   <PropertyGroup Label="PackageVersions">
     <CanKitAbstractionsVersion>0.5.6</CanKitAbstractionsVersion>
     <CanKitCoreVersion>0.5.6</CanKitCoreVersion>
+    <CanKitAdapterCANsubVersion>0.5.6</CanKitAdapterCANsubVersion>
     <CanKitAdapterCandlelightVersion>0.5.6</CanKitAdapterCandlelightVersion>
     <CanKitAdapterControlCANVersion>0.5.6</CanKitAdapterControlCANVersion>
     <CanKitAdapterKvaserVersion>0.5.6</CanKitAdapterKvaserVersion>

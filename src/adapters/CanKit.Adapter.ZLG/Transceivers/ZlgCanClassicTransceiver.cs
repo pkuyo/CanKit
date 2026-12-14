@@ -32,7 +32,7 @@ namespace CanKit.Adapter.ZLG.Transceivers
                         var re = ZLGCAN.ZCAN_Transmit(((ZlgCanBus)bus).Handle, transmitData, ZLGCAN.BATCH_COUNT);
                         index = 0;
                         if (re != ZLGCAN.BATCH_COUNT)
-                            return sent;
+                            return sent + (int)re; // keep the frames of a short write
                         sent += ZLGCAN.BATCH_COUNT;
                     }
                     if (f.FrameKind is not CanFrameType.Can20)
@@ -63,7 +63,7 @@ namespace CanKit.Adapter.ZLG.Transceivers
                         var re = ZLGCAN.ZCAN_Transmit(((ZlgCanBus)bus).Handle, transmitData, ZLGCAN.BATCH_COUNT);
                         index = 0;
                         if (re != ZLGCAN.BATCH_COUNT)
-                            return sent;
+                            return sent + (int)re; // keep the frames of a short write
                         sent += ZLGCAN.BATCH_COUNT;
                     }
                     if (f.FrameKind is not CanFrameType.Can20)
@@ -101,15 +101,16 @@ namespace CanKit.Adapter.ZLG.Transceivers
         {
             var pool = ArrayPool<ZLGCAN.ZCAN_Receive_Data>.Shared;
             var buf = pool.Rent(ZLGCAN.BATCH_COUNT);
-            var stopWatch = new Stopwatch();
+            var stopWatch = Stopwatch.StartNew();
             if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
             try
             {
                 while (count > 0)
                 {
-                    var remaining = timeOut - (int)stopWatch.Elapsed.TotalMilliseconds;
-                    if (timeOut == -1)
-                        remaining = -1;
+                    // -1 waits forever; an expired budget must not turn into that sentinel.
+                    var remaining = timeOut < 0
+                        ? -1
+                        : (int)Math.Max(0L, timeOut - stopWatch.ElapsedMilliseconds);
                     var recCount = ZLGCAN.ZCAN_Receive(((ZlgCanBus)bus).Handle, buf, (uint)Math.Min(count, ZLGCAN.BATCH_COUNT), remaining);
                     if (recCount == 0)
                         yield break;
