@@ -113,8 +113,8 @@ public static class CanBus
             {
                 own.AttachOwner(new DeviceOwner(device));
             }
-            if ((options.EnabledSoftwareFallback & CanFeature.BusUsage) != 0 &&
-           (options.Features & CanFeature.BusUsage) == 0) {
+            if ((options.EnabledSoftwareFallback & CanFeature.BusUsage) != 0 && (options.Features & CanFeature.BusUsage) == 0)
+            {
                 if (!typeof(TBus).IsAssignableFrom(typeof(SoftwareBusUsageCanBus))) {
                     typedBus.Dispose();
                     throw new CanBusConfigurationException(
