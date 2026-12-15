@@ -260,6 +260,58 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         api.Sent.Should().ContainSingle().Which.CanId.Should().Be(0x123);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(14)]
+    [InlineData(15)]
+    [InlineData(19)]
+    [InlineData(20)]
+    [InlineData(21)]
+    [InlineData(22)]
+    [InlineData(23)]
+    [InlineData(24)]
+    [InlineData(25)]
+    [InlineData(26)]
+    [InlineData(27)]
+    [InlineData(28)]
+    [InlineData(29)]
+    [InlineData(30)]
+    [InlineData(31)]
+    public void Reader_Does_Not_Fault_When_LastError_Is_Not_A_Read_Error(int error)
+    {
+        using var nextReadEntered = new ManualResetEventSlim();
+        var readCount = 0;
+        var api = new FakeCandleApi();
+        api.OnLastError = () => api.SetError(error);
+        api.OnRead = () =>
+        {
+            if (Interlocked.Increment(ref readCount) == 2)
+                nextReadEntered.Set();
+        };
+        var provider = new CandlelightProvider();
+        using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
+        using var firstBus = NewBus(device, provider, 0);
+        using var secondBus = NewBus(device, provider, 1);
+
+        nextReadEntered.Wait(TimeSpan.FromSeconds(3)).Should().BeTrue();
+        firstBus.Transmit(CanFrame.Classic(0x123)).Should().Be(1);
+        secondBus.Transmit(CanFrame.Classic(0x456)).Should().Be(1);
+        api.Sent.Should().HaveCount(2);
+    }
+
     [Fact]
     public async Task Send_Completes_While_Read_Is_Blocked()
     {
@@ -631,19 +683,22 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         options.AsyncBufferCapacity.Should().Be(1024);
     }
 
-    [Fact]
-    public async Task Reader_Failure_Faults_The_Bus_And_Unblocks_Receivers()
+    [Theory]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(18)]
+    public async Task Reader_Failure_Faults_The_Bus_And_Unblocks_Receivers(int error)
     {
-        var api = new FakeCandleApi();
+        var api = new FakeCandleApi { ReadError = error };
         var provider = new CandlelightProvider();
         using var device = new CandlelightDevice(new CandlelightDeviceOptions(provider), api);
         using var bus = NewBus(device, provider, 0);
         var fault = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
-        bus.FaultOccurred += (_, error) => fault.TrySetResult(error);
+        bus.FaultOccurred += (_, exception) => fault.TrySetResult(exception);
         var receive = bus.ReceiveAsync(1, -1);
         api.FailRead = true;
         (await Task.WhenAny(fault.Task, Task.Delay(3000))).Should().Be(fault.Task);
-        (await fault.Task).Message.Should().Contain("read frame");
+        (await fault.Task).Message.Should().Contain($"read frame (error {error})");
         (await Task.WhenAny(receive, Task.Delay(3000))).Should().Be(receive);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await receive);
         Action transmit = () => bus.Transmit(CanFrame.Classic(0x123));
@@ -750,6 +805,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         public bool FailStart { get; set; }
         public byte? FailStopChannel { get; set; }
         public volatile bool FailRead;
+        public int ReadError { get; set; } = 17;
         public Action? OnRead { get; set; }
         public Action? OnLastError { get; set; }
         public int OpenCount { get; private set; }
@@ -791,7 +847,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
         {
             LastReadTimeoutMilliseconds = timeoutMilliseconds;
             OnRead?.Invoke();
-            if (FailRead) { frame = default; _error = 17; return false; }
+            if (FailRead) { frame = default; _error = ReadError; return false; }
             if (_frames.TryDequeue(out frame)) return true;
             Thread.Sleep((int)timeoutMilliseconds);
             _error = CandleNative.ReadTimeout;

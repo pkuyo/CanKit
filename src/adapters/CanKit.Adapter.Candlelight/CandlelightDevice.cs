@@ -253,7 +253,8 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 else
                 {
                     var error = _api.LastError(_handle);
-                    if (error != CandleNative.ReadTimeout && error != 0)
+                    // Other operations can overwrite the device's last-error state.
+                    if (error == CandleNative.ReadWait || error == CandleNative.ReadResult || error == CandleNative.ReadSize)
                         throw Error("read frame", error);
                 }
                 destination?.Enqueue(frame);
