@@ -38,13 +38,4 @@
   </ItemGroup>
 
   <Import Project="..\CanKit.ProjectReferenceRegistration.targets" Condition="'$(UseLocalProjectReferences)' == 'true'" />
-
-  <ItemGroup Condition="'$(UseLocalProjectReferences)' == 'true'">
-    <CanKitAdapterAssemblyName Include="CanKit.Adapter.Candlelight;CanKit.Adapter.Virtual" />
-  </ItemGroup>
-  <Import Project="..\..\src\core\CanKit.Core\buildTransitive\CanKit.Core.targets"
-          Condition="'$(UseLocalProjectReferences)' == 'true'" />
-  <PropertyGroup Condition="'$(UseLocalProjectReferences)' == 'true'">
-    <CanKitAdapterHintsGenerated>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\CanKit.AdapterHints.g.cs</CanKitAdapterHintsGenerated>
-  </PropertyGroup>
 </Project>
