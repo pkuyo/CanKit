@@ -43,6 +43,17 @@
       ]
     },
     {
+      "id": "CanKit.Adapter.Ixxat",
+      "project": "src/adapters/CanKit.Adapter.Ixxat/CanKit.Adapter.Ixxat.csproj",
+      "versionProperty": "CanKitAdapterIxxatVersion",
+      "pathPrefixes": [
+        "src/adapters/CanKit.Adapter.Ixxat/"
+      ],
+      "dependsOn": [
+        "CanKit.Core"
+      ]
+    },
+    {
       "id": "CanKit.Adapter.Kvaser",
       "project": "src/adapters/CanKit.Adapter.Kvaser/CanKit.Adapter.Kvaser.csproj",
       "versionProperty": "CanKitAdapterKvaserVersion",

@@ -20,7 +20,7 @@
 
 支持通过 Endpoint 字符串或强类型入口打开总线，并在不同适配器上提供尽可能一致的收发、过滤、周期发送、错误帧与诊断体验。
 
- - **适配厂商**：vxlApi(Vector), PCAN-Basic (Peak CAN), CANlib(Kvaser), SocketCAN (Linux), ZLG(周立功), ControlCAN(广成，创芯，周立功), CANsub (CSS Electronics)
+ - **适配厂商**：vxlApi(Vector), PCAN-Basic (Peak CAN), CANlib(Kvaser), VCI4 (Ixxat), SocketCAN (Linux), ZLG(周立功), ControlCAN(广成，创芯，周立功), CANsub (CSS Electronics)
 
  ----
 
@@ -39,6 +39,7 @@ dotnet add package CanKit.Core
 # Adapters（按需选择）
 dotnet add package CanKit.Adapter.Vector
 dotnet add package CanKit.Adapter.PCAN
+dotnet add package CanKit.Adapter.Ixxat
 dotnet add package CanKit.Adapter.Kvaser
 dotnet add package CanKit.Adapter.SocketCAN
 dotnet add package CanKit.Adapter.ZLG
@@ -78,6 +79,7 @@ dotnet add package CanKit.Adapter.CANsub
 
 通过 Endpoint 打开，然后发送/接收（示例Endpoint）：
 - PCAN: `pcan://PCAN_USBBUS1`
+- Ixxat: `ixxat://0/0`（设备和 CAN 通道编号从 0 开始）
 - Kvaser: `kvaser://0` or `kvaser://?ch=0`
 - SocketCAN (Linux): `socketcan://can0`
 - ZLG: `zlg://USBCANFD-200U?index=0#ch1`
@@ -189,6 +191,7 @@ bus.ErrorFrameReceived += (sender, errorInfo) => {};
 ## 适配器说明
 - Vector (Windows/Linux): 安装 `XL-Driver-Library`, 并在`Vector Hardware Manager` 设置好app映射。
 - PCAN（Windows）：安装 PCAN 驱动与 PCAN-Basic；确保 `PCANBasic.dll` 可加载（进程位数匹配 x86/x64）。
+- Ixxat（Windows）：安装 HMS VCI V4 驱动程序（`vcinpl.dll` 和 `vcinpl2.dll`）。
 - Kvaser（Windows/Linux）：安装 Kvaser Driver + CANlib；Windows 加载 `canlib32`，Linux 加载 `libcanlib.so`。
 - SocketCAN（Linux）：启用内核 SocketCAN，创建/配置接口（`ip link …`）；安装 `libsocketcan`。
 - ZLG（Windows）：确保 `zlgcan.dll` 在加载路径，且位数与进程匹配。

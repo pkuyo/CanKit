@@ -1,0 +1,93 @@
+#if FAKE
+using System;
+using CanKit.Abstractions.API.Can.Definitions;
+using CanKit.Core;
+using CanKit.Core.Definitions;
+using CanKit.Core.Exceptions;
+using System.Linq;
+using CanKit.Core.Endpoints;
+using Xunit;
+
+namespace CanKit.Tests.TestCases;
+
+public class IxxatAdapterTests
+{
+    [Fact]
+    public void Discovery_returns_each_CAN_controller_on_the_device()
+    {
+        var endpoints = BusEndpointEntry.Enumerate("ixxat").Select(e => e.Endpoint);
+        Assert.Equal(new[] { "ixxat://0/0", "ixxat://0/1" }, endpoints);
+    }
+
+    [Fact]
+    public void Classic_receives_extended_frames_on_the_selected_peer()
+    {
+        using var tx = CanBus.Open("ixxat://0/0", cfg => cfg.Baud(500_000));
+        using var rx = CanBus.Open("ixxat://0/1", cfg => cfg.Baud(500_000));
+        Assert.Equal(1, tx.Transmit(CanFrame.Classic(0x18FF0123, new byte[] { 0x37, 0x55 }, true)));
+        using var frame = Assert.Single(rx.Receive(1, 1000)).CanFrame;
+        Assert.Equal(0x18FF0123, frame.ID);
+        Assert.True(frame.IsExtendedFrame);
+        Assert.Equal(new byte[] { 0x37, 0x55 }, frame.Data.ToArray());
+    }
+
+    [Fact]
+    public void Fd_handles_64_byte_BRS_and_classic_remote_in_the_same_batch()
+    {
+        using var tx = CanBus.Open("ixxat://0/1", cfg => cfg.Fd(500_000, 2_000_000));
+        using var rx = CanBus.Open("ixxat://0/0", cfg => cfg.Fd(500_000, 2_000_000));
+        var payload = Enumerable.Range(1, 64).Select(n => (byte)n).ToArray();
+        Assert.Equal(2, tx.Transmit(new[]
+        {
+            CanFrame.Fd(0x123, payload, BRS: true, ESI: true),
+            CanFrame.Classic(0x456, isRemoteFrame: true)
+        }));
+        var frames = rx.Receive(2, 1000).ToArray();
+        Assert.Equal(2, frames.Length);
+        using var fd = frames[0].CanFrame;
+        Assert.Equal(15, fd.Dlc);
+        Assert.True(fd.BitRateSwitch);
+        Assert.True(fd.ErrorStateIndicator);
+        Assert.Equal(payload, fd.Data.ToArray());
+        using var remote = frames[1].CanFrame;
+        Assert.True(remote.IsRemoteFrame);
+        Assert.Equal(0x456, remote.ID);
+    }
+
+    [Fact]
+    public void Unsupported_classic_bitrate_is_rejected_before_claiming_the_channel()
+    {
+        Assert.Throws<CanBusConfigurationException>(() =>
+        {
+            using var invalid = CanBus.Open("ixxat://0/0", cfg => cfg.Baud(123456));
+        });
+        using var valid = CanBus.Open("ixxat://0/0", cfg => cfg.Baud(125_000));
+        Assert.Throws<InvalidOperationException>(() => valid.Transmit(CanFrame.Fd(0x71)));
+    }
+
+    [Fact]
+    public void Invalid_frame_in_a_batch_does_not_send_the_valid_prefix()
+    {
+        using var tx = CanBus.Open("ixxat://0/0");
+        using var rx = CanBus.Open("ixxat://0/1");
+        Assert.Throws<InvalidOperationException>(() =>
+            tx.Transmit(new[] { CanFrame.Classic(0x10), CanFrame.Fd(0x20) }));
+        tx.Transmit(CanFrame.Classic(0x30));
+        using var first = Assert.Single(rx.Receive(1, 1000)).CanFrame;
+        Assert.Equal(0x30, first.ID);
+    }
+
+    [Theory]
+    [InlineData("ixxat://0/0", -1)]
+    [InlineData("ixxat://0/0/1", 0)]
+    [InlineData("ixxat://1/-1", 0)]
+    [InlineData("ixxat://sensor/1", 0)]
+    public void Invalid_address_or_channel_override_is_a_configuration_error(string endpoint, int channel)
+    {
+        Assert.Throws<CanBusConfigurationException>(() =>
+        {
+            using var invalid = CanBus.Open(endpoint, cfg => cfg.UseChannelIndex(channel));
+        });
+    }
+}
+#endif
