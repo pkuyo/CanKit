@@ -27,6 +27,7 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
     private IDisposable? _owner;
     private volatile bool _disposed;
     private int _generation;
+    private ulong _timestampWraps; // Protected by _rxGate along with native FIFO access.
 
     internal IxxatBus(IxxatBusOptions options, ITransceiver transceiver)
     {
@@ -95,28 +96,24 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
     {
         try
         {
-            ulong wraps = 0;
             while (!_disposed && !_exceptions.IsFaulted)
             {
                 VciMessage message;
                 int generation;
+                TimeSpan timestamp;
                 lock (_rxGate)
                 {
                     if (_disposed) return;
                     generation = _generation;
                     if (!_channel.TryRead(out message)) continue;
+                    if (message.Type is VciMessage.TimeOverrun or VciMessage.TimeReset)
+                    {
+                        UpdateTimestampClock(message);
+                        continue;
+                    }
+
+                    timestamp = TimeSpan.FromTicks((long)(((_timestampWraps << 32) + message.Time) * _channel.TicksPerUnit));
                 }
-                if (message.Type == VciMessage.TimeOverrun)
-                {
-                    wraps += message.Id;
-                    continue;
-                }
-                if (message.Type == VciMessage.TimeReset)
-                {
-                    wraps = 0;
-                    continue;
-                }
-                var timestamp = TimeSpan.FromTicks((long)(((wraps << 32) + message.Time) * _channel.TicksPerUnit));
                 if (Options.AllowErrorInfo && (message.Type == VciMessage.Error || message.Overflow))
                     RaiseError(message.Type == VciMessage.Error ? message.FirstByte : (byte)0, message.Overflow, timestamp);
                 if (message.Type != VciMessage.DataFrame || _disposed) continue;
@@ -137,6 +134,14 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
             _exceptions.Report(ex, CanExceptionSource.BackgroundLoop, CanExceptionSeverity.Fault,
                 "Ixxat receive failed.");
         }
+    }
+
+    private void UpdateTimestampClock(VciMessage message)
+    {
+        if (message.Type == VciMessage.TimeOverrun)
+            _timestampWraps += message.Id;
+        else if (message.Type == VciMessage.TimeReset)
+            _timestampWraps = 0;
     }
 
     private void RaiseError(byte code, bool overflow, TimeSpan timestamp)
@@ -201,8 +206,8 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
             lock (_rxGate)
             {
                 ThrowIfDisposed();
-                if (reset) _channel.Reset();
-                else _channel.Clear();
+                if (reset) _channel.Reset(UpdateTimestampClock);
+                else _channel.Clear(UpdateTimestampClock);
                 _generation++;
                 _asyncRx.Clear();
             }

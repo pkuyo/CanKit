@@ -204,10 +204,11 @@ internal sealed class VciChannel : IDisposable
         return true;
     }
 
-    public void Clear()
+    public void Clear(Action<VciMessage> onDiscard)
     {
         // A live bus may never become idle. Drain at most one FIFO.
-        for (int i = 0; i < FifoSize && Read(0, out _); i++) { }
+        for (int i = 0; i < FifoSize && Read(0, out var message); i++)
+            onDiscard(message);
     }
 
     private void Start(int enabled)
@@ -217,10 +218,10 @@ internal sealed class VciChannel : IDisposable
         _started = enabled != 0;
     }
 
-    public void Reset()
+    public void Reset(Action<VciMessage> onDiscard)
     {
         Start(0);
-        try { Clear(); }
+        try { Clear(onDiscard); }
         finally { Start(1); }
     }
 

@@ -14,6 +14,10 @@
         <Platforms>AnyCPU</Platforms>
     </PropertyGroup>
 
+    <ItemGroup Condition="'$(Configuration)'=='Fake'">
+        <InternalsVisibleTo Include="CanKit.Tests" />
+    </ItemGroup>
+
     <ItemGroup Condition="'$(UseLocalProjectReferences)'=='true'">
         <ProjectReference Include="..\..\core\CanKit.Core\CanKit.Core.csproj"/>
     </ItemGroup>

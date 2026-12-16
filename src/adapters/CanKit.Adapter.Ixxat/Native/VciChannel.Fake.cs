@@ -40,14 +40,24 @@ internal sealed class VciChannel : IDisposable
         }
     }
 
-    public bool TryRead(out VciMessage msg) => _queue.TryTake(out msg, 20);
-
-    public void Clear()
+    internal static void Inject(int channel, VciMessage message)
     {
-        while (_queue.TryTake(out _)) { }
+        lock (Gate)
+        {
+            (Channels[channel] ?? throw new InvalidOperationException("Fake VCI channel is not open."))
+                ._queue.Add(message);
+        }
     }
 
-    public void Reset() => Clear();
+    public bool TryRead(out VciMessage msg) => _queue.TryTake(out msg, 20);
+
+    public void Clear(Action<VciMessage> onDiscard)
+    {
+        while (_queue.TryTake(out var message))
+            onDiscard(message);
+    }
+
+    public void Reset(Action<VciMessage> onDiscard) => Clear(onDiscard);
 
     public void Dispose()
     {

@@ -1,6 +1,8 @@
 #if FAKE
 using System;
 using CanKit.Abstractions.API.Can.Definitions;
+using CanKit.Abstractions.API.Common.Definitions;
+using CanKit.Adapter.Ixxat.Native;
 using CanKit.Core;
 using CanKit.Core.Definitions;
 using CanKit.Core.Exceptions;
@@ -52,6 +54,44 @@ public class IxxatAdapterTests
         using var remote = frames[1].CanFrame;
         Assert.True(remote.IsRemoteFrame);
         Assert.Equal(0x456, remote.ID);
+    }
+
+    [Theory]
+    [InlineData(1, false, false)]
+    [InlineData(2, false, false)]
+    [InlineData(2, false, true)]
+    [InlineData(0, true, false)]
+    public void Clearing_FIFO_preserves_timestamp_control_messages(int wrapCount, bool clockReset, bool restart)
+    {
+        using var rx = CanBus.Open("ixxat://0/0");
+        var before = new VciMessage { Id = 0x101, Time = uint.MaxValue };
+        var after = new VciMessage { Id = 0x103, Time = 3 };
+
+        // The receive loop synchronously invokes the observer outside its I/O lock,
+        // so only the explicit drain can consume the queued control message.
+        void Drain(object? sender, CanReceiveDataView frame)
+        {
+            rx.FrameObserved -= Drain;
+            VciChannel.Inject(0, new VciMessage
+            {
+                Type = clockReset ? VciMessage.TimeReset : VciMessage.TimeOverrun,
+                Id = (uint)wrapCount
+            });
+            VciChannel.Inject(0, new VciMessage { Id = 0x102, Time = 1 });
+            if (restart) rx.Reset();
+            else rx.ClearBuffer();
+            VciChannel.Inject(0, after);
+        }
+
+        rx.FrameObserved += Drain;
+        if (clockReset)
+            VciChannel.Inject(0, new VciMessage { Type = VciMessage.TimeOverrun, Id = 1 });
+        VciChannel.Inject(0, before);
+        var received = Assert.Single(rx.Receive(1, 2000));
+        using var receivedFrame = received.CanFrame;
+        Assert.Equal(0x103, receivedFrame.ID);
+        var expectedCounter = ((long)wrapCount << 32) + after.Time;
+        Assert.Equal(TimeSpan.FromTicks(expectedCounter * TimeSpan.TicksPerMillisecond), received.ReceiveTimestamp);
     }
 
     [Fact]
