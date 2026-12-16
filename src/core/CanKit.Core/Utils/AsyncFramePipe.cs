@@ -16,6 +16,7 @@ public sealed class AsyncFramePipe<T>
 {
     private readonly Channel<T> _channel;
     private readonly Action<T>? _onDropped;
+    private int _completionStarted;
 
     private volatile TaskCompletionSource<Exception?> _exceptionPulse =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -65,7 +66,8 @@ public sealed class AsyncFramePipe<T>
     /// </summary>
     public void Complete(Exception? error)
     {
-        _ = _channel.Writer.TryComplete(error);
+        if (Interlocked.CompareExchange(ref _completionStarted, 1, 0) == 0)
+            _ = _channel.Writer.TryComplete(error);
     }
 
     /// <summary>
@@ -112,6 +114,10 @@ public sealed class AsyncFramePipe<T>
         {
             while ((count == 0 || list.Count < count) && _channel.Reader.TryRead(out var item))
                 list.Add(item);
+            // Do not wait, but report a terminal failure once buffered frames are gone.
+            var completion = _channel.Reader.Completion;
+            if (list.Count == 0 && completion.IsCompleted)
+                await completion.ConfigureAwait(false);
             return list;
         }
 
@@ -128,38 +134,42 @@ public sealed class AsyncFramePipe<T>
 
             while (count == 0 || list.Count < count)
             {
-                var readTask = _channel.Reader.ReadAsync(token).AsTask();
-                var bgException = _exceptionPulse;
-
-                var completed = await Task.WhenAny(readTask, bgException.Task).ConfigureAwait(false);
-                if (completed == readTask)
+                var faultSnap = _exceptionPulse;
+                var waitTask = _channel.Reader.WaitToReadAsync(token).AsTask();
+                var completed = await Task.WhenAny(waitTask, faultSnap.Task).ConfigureAwait(false);
+                if (completed == faultSnap.Task && Volatile.Read(ref _completionStarted) == 0)
                 {
-                    try
-                    {
-                        var item = await readTask.ConfigureAwait(false);
-                        list.Add(item);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return list;
-                    }
-                    catch (ChannelClosedException cce)
-                    {
-                        if (cce.InnerException is not null) throw cce.InnerException;
-                        // Completed without error: the bus was disposed.
-                        return list;
-                    }
-                }
-                else
-                {
-                    var ex = await bgException.Task.ConfigureAwait(false);
+                    var ex = await faultSnap.Task.ConfigureAwait(false);
                     throw ex ?? new InvalidOperationException("Exception signalled.");
                 }
+
+                bool canRead;
+                try
+                {
+                    canRead = await waitTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    return list;
+                }
+                catch (Exception) when (list.Count > 0 && Volatile.Read(ref _completionStarted) != 0)
+                {
+                    // Transfer ownership of frames already collected. The next read observes
+                    // the terminal error rather than losing this partial batch.
+                    return list;
+                }
+
+                if (!canRead) break;
+                // Waiting for availability does not take a frame. A fault pulse can win
+                // without leaving behind a reader that consumes the next publication.
+                if (_channel.Reader.TryRead(out var item))
+                    list.Add(item);
             }
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch
         {
-            return list;
+            foreach (var item in list) DropItem(item);
+            throw;
         }
         finally
         {
@@ -174,11 +184,11 @@ public sealed class AsyncFramePipe<T>
     {
         while (true)
         {
-            var waitTask = _channel.Reader.WaitToReadAsync(cancellationToken).AsTask();
             var faultSnap = _exceptionPulse;
+            var waitTask = _channel.Reader.WaitToReadAsync(cancellationToken).AsTask();
 
             var completed = await Task.WhenAny(waitTask, faultSnap.Task).ConfigureAwait(false);
-            if (completed == faultSnap.Task)
+            if (completed == faultSnap.Task && Volatile.Read(ref _completionStarted) == 0)
             {
                 var ex = await faultSnap.Task.ConfigureAwait(false);
                 throw ex ?? new InvalidOperationException("Fault signalled.");
@@ -205,6 +215,8 @@ public sealed class AsyncFramePipe<T>
 
     public void ExceptionOccured(Exception ex)
     {
+        // Once completing, let the channel deliver its persistent result to readers.
+        if (Volatile.Read(ref _completionStarted) != 0) return;
         var old = Interlocked.Exchange(
             ref _exceptionPulse,
             new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously));

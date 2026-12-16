@@ -68,6 +68,7 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
                 },
                 raiseFault: ex =>
                 {
+                    _asyncRx.Complete(ex);
                     try { var snap = Volatile.Read(ref FaultOccurred); snap?.Invoke(this, ex); } catch { /*ignore*/  }
                 },
                 stopBackground: () =>
@@ -437,6 +438,8 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
         if (_isDisposed) return;
         _isDisposed = true;
         _asyncRx.Complete();
+        // Only disposal discards buffered frames; fault shutdown leaves them readable.
+        _asyncRx.Clear();
         StopReceiveLoop();
         try { _ = Canlib.canBusOff(_handle); } catch { }
         try { _ = Canlib.canClose(_handle); } catch { }
@@ -448,7 +451,6 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
         try
         {
             var cts = Volatile.Read(ref _cts);
-            _asyncRx.Clear();
             cts?.Cancel();
             _ = Canlib.kvSetNotifyCallback(_handle, _kvCallback!, IntPtr.Zero, 0);
         }
@@ -595,6 +597,7 @@ public sealed class KvaserBus : ICanBus<KvaserBusRtConfigurator>, IOwnership
                 catch (Exception ex)
                 {
                     // 非预期异常：记录日志，通知故障并退出循环
+                    _asyncRx.Complete(ex);
                     _exceptions.Report(
                         ex,
                         CanExceptionSource.BackgroundLoop,

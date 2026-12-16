@@ -85,6 +85,7 @@ public sealed class VectorBus : ICanBus<VectorBusRtConfigurator>
             },
             raiseFault: ex =>
             {
+                _asyncRx.Complete(ex);
                 try { var snap = Volatile.Read(ref FaultOccurred); snap?.Invoke(this, ex); } catch { /*ignore*/  }
             },
             stopBackground: () =>
@@ -677,6 +678,7 @@ public sealed class VectorBus : ICanBus<VectorBusRtConfigurator>
         catch (Exception ex)
         {
             // 非预期异常：记录日志，通知故障并退出循环
+            _asyncRx.Complete(ex);
             _exceptions.Report(
                 ex,
                 CanExceptionSource.BackgroundLoop,
