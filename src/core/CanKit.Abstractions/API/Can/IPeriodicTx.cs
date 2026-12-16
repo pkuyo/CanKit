@@ -47,4 +47,12 @@ public interface IPeriodicTx : IDisposable
     /// 因达到次数而结束时触发。
     /// </summary>
     event EventHandler? Completed;
+
+    /// <summary>
+    /// Raised on the software worker when a background transmit throws. Failed attempts do not
+    /// consume the repeat count, and later ticks are still attempted unless the task is stopped.
+    /// Handlers may call <see cref="Update"/> or <see cref="Stop"/>.
+    /// Native periodic schedules accept subscriptions but do not raise this event.
+    /// </summary>
+    event EventHandler<Exception>? Faulted;
 }

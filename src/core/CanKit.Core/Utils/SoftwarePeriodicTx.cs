@@ -60,6 +60,9 @@ namespace CanKit.Core.Utils
         public int RemainingCount => _remaining;
         public event EventHandler? Completed;
 
+        /// <inheritdoc />
+        public event EventHandler<Exception>? Faulted;
+
         public static IPeriodicTx Start(ICanBus bus, CanFrame frame, PeriodicTxOptions options)
         {
             var h = new SoftwarePeriodicTx(bus, frame, options);
@@ -161,8 +164,12 @@ namespace CanKit.Core.Utils
                 // The platform timer state is already set up here, so leave through Stop()
                 // to release it (waitable timer handle, timer resolution on Windows).
                 if (IsExhausted()) { Stop(); return; }
-                TrySendOnce();
-                if (DecreaseAndMaybeFinish()) { _running = false; return; }
+                var sent = TrySendOnce();
+                if (token.IsCancellationRequested || (sent && DecreaseAndMaybeFinish()))
+                {
+                    _running = false;
+                    return;
+                }
                 t0 = sw.Elapsed;
                 _ctx.t0 = t0;
                 _sResetAnchor(ref _ctx);
@@ -217,9 +224,17 @@ namespace CanKit.Core.Utils
                     return re == 1;
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                /*ignore*/
+                // The lock has been released before calling user code.
+                if (Faulted is { } handlers)
+                {
+                    foreach (EventHandler<Exception> handler in handlers.GetInvocationList())
+                    {
+                        try { handler(this, ex); }
+                        catch { /* A subscriber must not stop the schedule or suppress other subscribers. */ }
+                    }
+                }
                 return false;
             }
         }
