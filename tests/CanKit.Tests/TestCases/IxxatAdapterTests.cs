@@ -57,6 +57,46 @@ public class IxxatAdapterTests
     }
 
     [Theory]
+    [InlineData(true, true, new int[] { 0x105, 0x207 })]
+    [InlineData(true, false, new int[] { 0x105, 0x106, 0x207 })]
+    [InlineData(false, true, new int[] { 0x105, 0x405, 0x207 })]
+    [InlineData(false, false, new int[] { 0x105, 0x106, 0x405, 0x300, 0x207 })]
+    public void Explicit_software_rules_restrict_the_configured_filter(
+        bool configuredRules, bool explicitRules, int[] expected)
+    {
+        var filter = new CanFilter();
+        if (configuredRules)
+        {
+            filter.FilterRules.Add(new FilterRule.Range(0x100, 0x10F));
+            filter.FilterRules.Add(new FilterRule.Range(0x200, 0x20F));
+        }
+
+        if (explicitRules)
+        {
+            filter.SoftwareFilterRules.Add(new FilterRule.Mask(0x105, 0x7FF));
+            filter.SoftwareFilterRules.Add(new FilterRule.Mask(0x405, 0x7FF));
+            filter.SoftwareFilterRules.Add(new FilterRule.Mask(0x207, 0x7FF));
+        }
+
+        using var tx = CanBus.Open("ixxat://0/1");
+        using var rx = CanBus.Open("ixxat://0/0", cfg => cfg.SetFilter(filter));
+        var ids = new[] { 0x105, 0x106, 0x405, 0x300, 0x207 };
+        Assert.Equal(ids.Length, tx.Transmit(ids.Select(id => CanFrame.Classic(id)).ToArray()));
+
+        // The last frame matches both groups. Read through it so the negative cases
+        // are checked in FIFO order without relying on a delay to detect extra frames.
+        var received = new System.Collections.Generic.List<int>();
+        for (var i = 0; i < ids.Length; i++)
+        {
+            using var frame = Assert.Single(rx.Receive(1, 2000)).CanFrame;
+            received.Add(frame.ID);
+            if (frame.ID == 0x207) break;
+        }
+
+        Assert.Equal(expected, received);
+    }
+
+    [Theory]
     [InlineData(1, false, false)]
     [InlineData(2, false, false)]
     [InlineData(2, false, true)]

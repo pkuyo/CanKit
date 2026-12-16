@@ -50,7 +50,10 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
             ex => Volatile.Read(ref FaultOccurred)?.Invoke(this, ex),
             () => _asyncRx.Complete(),
             ex => _asyncRx.ExceptionOccured(ex));
-        _filter = FilterRule.Build(options.Filter.FilterRules.Concat(options.Filter.SoftwareFilterRules));
+        // Rules are alternatives within each group; explicit software rules can only narrow the result.
+        var configuredFilter = FilterRule.Build(options.Filter.FilterRules);
+        var explicitSoftwareFilter = FilterRule.Build(options.Filter.SoftwareFilterRules);
+        _filter = frame => configuredFilter(frame) && explicitSoftwareFilter(frame);
         _channel = new VciChannel(options, new VciTiming(options.BitTiming));
         NativeHandle = new BusNativeHandle(_channel.Handle);
         _ = Task.Factory.StartNew(ReceiveLoop, CancellationToken.None,
