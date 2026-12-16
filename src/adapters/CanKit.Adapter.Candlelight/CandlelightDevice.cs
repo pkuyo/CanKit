@@ -254,7 +254,8 @@ public sealed class CandlelightDevice : ICanDevice<CandlelightDeviceRtConfigurat
                 {
                     var error = _api.LastError(_handle);
                     // Other operations can overwrite the device's last-error state.
-                    if (error == CandleNative.ReadWait || error == CandleNative.ReadResult || error == CandleNative.ReadSize)
+                    if (error == (int)CandleNative.Errors.ReadPrepare || error == (int)CandleNative.Errors.ReadWait ||
+                        error == (int)CandleNative.Errors.ReadResult || error == (int)CandleNative.Errors.ReadSize)
                         throw Error("read frame", error);
                 }
                 destination?.Enqueue(frame);

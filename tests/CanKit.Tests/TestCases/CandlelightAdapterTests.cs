@@ -270,7 +270,6 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     [InlineData(6)]
     [InlineData(7)]
     [InlineData(8)]
-    [InlineData(9)]
     [InlineData(10)]
     [InlineData(11)]
     [InlineData(12)]
@@ -684,6 +683,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
     }
 
     [Theory]
+    [InlineData(9)]
     [InlineData(16)]
     [InlineData(17)]
     [InlineData(18)]
@@ -798,7 +798,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
             Tseg2Min = 1, Tseg2Max = 8, SjwMax = 4, BrpMin = 1, BrpMax = 1024, BrpIncrement = 1
         };
         private readonly ConcurrentQueue<CandleNative.Frame> _frames = new();
-        private int _error = CandleNative.ReadTimeout;
+        private int _error = (int)CandleNative.Errors.ReadTimeout;
         public readonly ConcurrentQueue<CandleNative.Frame> Sent = new();
         public bool FailOpen { get; set; }
         public Exception? ScanException { get; set; }
@@ -850,7 +850,7 @@ public class CandlelightAdapterTests : IClassFixture<TestCaseProvider>
             if (FailRead) { frame = default; _error = ReadError; return false; }
             if (_frames.TryDequeue(out frame)) return true;
             Thread.Sleep((int)timeoutMilliseconds);
-            _error = CandleNative.ReadTimeout;
+            _error = (int)CandleNative.Errors.ReadTimeout;
             return false;
         }
         public void SetError(int error) => _error = error;
