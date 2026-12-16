@@ -58,6 +58,8 @@ public class VirtualBusOwnershipTests : IClassFixture<TestCaseProvider>
 
         recvC.CanFrame.Data.ToArray().Should().Equal(payload);
         recvC.CanFrame.Dispose();
+        recvB.SystemTimestamp.Kind.Should().Be(DateTimeKind.Utc);
+        recvC.SystemTimestamp.Kind.Should().Be(DateTimeKind.Utc);
     }
 
     [Fact]
@@ -80,6 +82,7 @@ public class VirtualBusOwnershipTests : IClassFixture<TestCaseProvider>
         echoed.IsEcho.Should().BeTrue();
         echoed.CanFrame.Data.ToArray().Should().Equal(9, 8, 7);
         echoed.CanFrame.Dispose();
+        echoed.SystemTimestamp.Kind.Should().Be(DateTimeKind.Utc);
     }
 
     [Fact]

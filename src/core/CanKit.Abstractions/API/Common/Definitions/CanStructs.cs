@@ -223,7 +223,8 @@ public readonly struct CanReceiveDataView(CanReceiveData ReceiveData)
     public TimeSpan ReceiveTimestamp { get; } = ReceiveData.ReceiveTimestamp;
 
     /// <summary>
-    /// System time corresponding to this record. (该记录对应的系统时间。)
+    /// System time copied unchanged from <see cref="CanReceiveData.SystemTimestamp"/>.
+    /// （从接收数据原样复制的系统时间。）
     /// </summary>
     public DateTime SystemTimestamp { get; } = ReceiveData.SystemTimestamp;
 
@@ -248,9 +249,11 @@ public readonly record struct CanReceiveData(CanFrame CanFrame)
     public TimeSpan ReceiveTimestamp { get; init; }
 
     /// <summary>
-    /// System time corresponding to this record. (该记录对应的系统时间。)
+    /// System time corresponding to this record. The frame constructor defaults to UTC
+    /// (<see cref="DateTime.UtcNow"/>); an explicitly supplied value is preserved as-is.
+    /// （该记录对应的系统时间，默认使用 UTC。显式提供的值将原样保留。）
     /// </summary>
-    public DateTime SystemTimestamp { get; init; } = DateTime.Now;
+    public DateTime SystemTimestamp { get; init; } = DateTime.UtcNow;
 
     /// <summary>
     /// Indicates whether this frame is a transmit echo/acknowledgment. (指示此帧是否为发送回显)

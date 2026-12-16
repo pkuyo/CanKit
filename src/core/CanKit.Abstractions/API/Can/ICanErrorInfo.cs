@@ -36,7 +36,7 @@ public interface ICanErrorInfo
     CanTransceiverStatus TransceiverStatus { get; init; }
 
     /// <summary>
-    /// Gets the system timestamp. (获取系统时间戳。)
+    /// System timestamp; built-in adapters report it in UTC. (内置适配器使用 UTC 系统时间戳。)
     /// </summary>
     DateTime SystemTimestamp { get; init; }
 
