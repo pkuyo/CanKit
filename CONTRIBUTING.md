@@ -52,3 +52,7 @@ C# language version is 14, coupled to the SDK 10 pin.
 ## Areas / labels
 
 - `area: core`, `area: pcan`, `area: kvaser`, `area: socketcan`, `area: zlg`
+
+## Adding an adapter
+
+See [docs/adding-an-adapter.md](docs/adding-an-adapter.md) for the checklist and blueprint for a new adapter package.
