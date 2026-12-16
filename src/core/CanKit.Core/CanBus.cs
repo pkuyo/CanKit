@@ -101,32 +101,36 @@ public static class CanBus
             throw new CanBusCreationException($"Factory '{provider.Factory.GetType().FullName}' returned null can bus.");
         }
 
-        if (channel is not TBus typedBus)
+        try
         {
-            throw new CanBusCreationException($"Factory produced bus type '{channel.GetType().FullName}' which cannot be assigned to '{typeof(TBus).FullName}'.");
-        }
-
-        // Attach lifetime so disposing bus also disposes device
-        if (typedBus is IOwnership own)
-        {
-            own.AttachOwner(new DeviceOwner(device));
-        }
-
-        if ((options.EnabledSoftwareFallback & CanFeature.BusUsage) != 0 &&
-            (options.Features & CanFeature.BusUsage) == 0)
-        {
-            if (!typeof(TBus).IsAssignableFrom(typeof(SoftwareBusUsageCanBus)))
+            if (channel is not TBus typedBus)
             {
-                typedBus.Dispose();
-                throw new CanBusConfigurationException(
-                    $"Software BusUsage fallback cannot preserve typed bus '{typeof(TBus).FullName}'. " +
-                    "Open the bus as ICanBus or use an adapter with native BusUsage support.");
+                throw new CanBusCreationException($"Factory produced bus type '{channel.GetType().FullName}' which cannot be assigned to '{typeof(TBus).FullName}'.");
             }
 
-            return (TBus)(ICanBus)new SoftwareBusUsageCanBus(typedBus);
-        }
+            // Attach lifetime so disposing bus also disposes device
+            if (typedBus is IOwnership own)
+            {
+                own.AttachOwner(new DeviceOwner(device));
+            }
+            if ((options.EnabledSoftwareFallback & CanFeature.BusUsage) != 0 && (options.Features & CanFeature.BusUsage) == 0)
+            {
+                if (!typeof(TBus).IsAssignableFrom(typeof(SoftwareBusUsageCanBus))) {
+                    typedBus.Dispose();
+                    throw new CanBusConfigurationException(
+                        $"Software BusUsage fallback cannot preserve typed bus '{typeof(TBus).FullName}'. " +
+                        "Open the bus as ICanBus or use an adapter with native BusUsage support.");
+                }
 
-        return typedBus;
+                return (TBus)(ICanBus)new SoftwareBusUsageCanBus(typedBus);
+            }
+            return typedBus;
+        }
+        catch
+        {
+            channel.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -169,7 +173,15 @@ public static class CanBus
             throw new CanFactoryException(CanKitErrorCode.DeviceCreationFailed, $"Factory '{provider.Factory.GetType().FullName}' returned null device.");
         }
 
-        return Open<TBus, TBusOptions, TInitCfg>(device, typedChOptions, typedInitCfg);
+        try
+        {
+            return Open<TBus, TBusOptions, TInitCfg>(device, typedChOptions, typedInitCfg);
+        }
+        catch
+        {
+            device.Dispose();
+            throw;
+        }
     }
 
 
