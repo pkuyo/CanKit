@@ -19,7 +19,7 @@ namespace CanKit.Adapter.CANsub.Protocol;
 /// REST API and channel WebSocket of a CANsub, over TLS verified against the CANsub root certificate.
 /// The device certificate names the device hostnames, so for an IP address only the chain is verified.
 /// </summary>
-internal sealed class CanSubConnection : IDisposable
+internal sealed class CanSubConnection : ICanSubConnection
 {
     private const string ApiVersion = "05.00";
     private static readonly TimeSpan NetTimeout = TimeSpan.FromSeconds(3);
