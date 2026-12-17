@@ -4,6 +4,7 @@
 
 ### Added
 
+* Added `CanKit.Adapter.Ixxat` for Classic CAN and CAN FD on Windows using the native HMS VCI V4 driver and `ixxat://<device>/<channel>` endpoints.
 * New `CanKit.Adapter.CANsub` package for the CSS Electronics CANsub (USB / Ethernet), supporting classic CAN and CAN FD with `cansub://<address>/<channel>` endpoints. It uses the device REST and WebSocket API, so no vendor library is needed.
 * Kvaser reports native HW/SW receive-overrun indications through `ErrorFrameReceived` even when they accompany ordinary Classic CAN or CAN FD data. The data frame is preserved and an error frame carrying overrun flags generates one diagnostic.
 * New `CanKit.Adapter.Candlelight` package for Candlelight-compatible USB-CAN devices, supporting classic CAN and `candlelight://<device-index>/<channel-index>` endpoints.

@@ -11,6 +11,7 @@
     <CanKitAdapterCANsubVersion>0.5.6</CanKitAdapterCANsubVersion>
     <CanKitAdapterCandlelightVersion>0.5.6</CanKitAdapterCandlelightVersion>
     <CanKitAdapterControlCANVersion>0.5.6</CanKitAdapterControlCANVersion>
+    <CanKitAdapterIxxatVersion>0.5.6</CanKitAdapterIxxatVersion>
     <CanKitAdapterKvaserVersion>0.5.6</CanKitAdapterKvaserVersion>
     <CanKitAdapterPCANVersion>0.5.6</CanKitAdapterPCANVersion>
     <CanKitAdapterSocketCANVersion>0.5.6</CanKitAdapterSocketCANVersion>
