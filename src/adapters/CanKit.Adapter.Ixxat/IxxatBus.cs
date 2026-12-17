@@ -120,8 +120,19 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
                 if (Options.AllowErrorInfo && (message.Type == VciMessage.Error || message.Overflow))
                     RaiseError(message.Type == VciMessage.Error ? message.FirstByte : (byte)0, message.Overflow, timestamp);
                 if (message.Type != VciMessage.DataFrame || _disposed) continue;
-                var frame = message.Decode();
-                if (!_filter(frame)) continue;
+                var frame = message.Decode(Options.BufferAllocator);
+                bool accepted;
+                try { accepted = _filter(frame); }
+                catch
+                {
+                    frame.Dispose();
+                    throw;
+                }
+                if (!accepted)
+                {
+                    frame.Dispose();
+                    continue;
+                }
                 var data = new CanReceiveData(frame)
                 {
                     ReceiveTimestamp = timestamp,
@@ -188,8 +199,14 @@ public sealed class IxxatBus : ICanBus<IxxatBusRtConfigurator>, IOwnership
         }
         lock (_rxGate)
         {
-            if (!_disposed && generation == _generation) _asyncRx.Publish(data);
+            if (!_disposed && generation == _generation)
+            {
+                _asyncRx.Publish(data);
+                return;
+            }
         }
+        // Not published (cleared or disposed meanwhile): nobody else will release the payload.
+        data.CanFrame.Dispose();
     }
 
     public BusState BusState => BusState.Unknown;

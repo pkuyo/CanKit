@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using CanKit.Abstractions.API.Common.Definitions;
 using CanKit.Abstractions.API.Can.Definitions;
+using CanKit.Abstractions.SPI.Common;
 
 namespace CanKit.Adapter.Ixxat.Native;
 
@@ -41,14 +42,23 @@ internal unsafe struct VciMessage
         return msg;
     }
 
-    public CanFrame Decode()
+    public CanFrame Decode(IBufferAllocator allocator)
     {
         bool fd = (Extra & Edl) != 0;
         bool remote = !fd && (Flags & Remote) != 0;
-        var data = new byte[remote ? 0 : fd ? CanFrame.DlcToLen((byte)(Flags & 15)) : Math.Min(8, Flags & 15)];
-        fixed (byte* bytes = Data)
-            new ReadOnlySpan<byte>(bytes, data.Length).CopyTo(data);
-        if (fd) return CanFrame.Fd((int)Id, data, (Extra & Brs) != 0, (Extra & Esi) != 0, (Flags & Extended) != 0);
-        return CanFrame.Classic((int)Id, data, (Flags & Extended) != 0, remote);
+        var data = allocator.Rent(remote ? 0 : fd ? CanFrame.DlcToLen((byte)(Flags & 15)) : Math.Min(8, Flags & 15));
+        try
+        {
+            fixed (byte* bytes = Data)
+                new ReadOnlySpan<byte>(bytes, data.Memory.Length).CopyTo(data.Memory.Span);
+            if (fd) return CanFrame.Fd((int)Id, data, (Extra & Brs) != 0, (Extra & Esi) != 0, (Flags & Extended) != 0,
+                allocator.FrameNeedDispose);
+            return CanFrame.Classic((int)Id, data, (Flags & Extended) != 0, remote, allocator.FrameNeedDispose);
+        }
+        catch
+        {
+            data.Dispose();
+            throw;
+        }
     }
 }

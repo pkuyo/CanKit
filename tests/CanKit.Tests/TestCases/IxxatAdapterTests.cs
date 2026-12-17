@@ -1,4 +1,7 @@
 #if FAKE
+using System.Buffers;
+using System.Threading;
+using CanKit.Abstractions.SPI.Common;
 using System;
 using CanKit.Abstractions.API.Can.Definitions;
 using CanKit.Abstractions.API.Common.Definitions;
@@ -168,6 +171,70 @@ public class IxxatAdapterTests
         {
             using var invalid = CanBus.Open(endpoint, cfg => cfg.UseChannelIndex(channel));
         });
+    }
+
+    [Fact]
+    public void Received_frames_use_the_configured_buffer_allocator()
+    {
+        var allocator = new CountingBufferAllocator();
+        using var tx = CanBus.Open("ixxat://0/1", cfg => cfg.Fd(500_000, 2_000_000));
+        var filter = new CanFilter();
+        filter.SoftwareFilterRules.Add(new FilterRule.Range(0x101, 0x103));
+        using (var rx = CanBus.Open("ixxat://0/0", cfg => cfg.Fd(500_000, 2_000_000)
+                   .BufferAllocator(allocator).SetFilter(filter)))
+        {
+            // Dropped by the software filter after decoding.
+            VciChannel.Inject(0, new VciMessage { Id = 0x100, Flags = 1 });
+            Assert.Equal(3, tx.Transmit(new[]
+            {
+                CanFrame.Classic(0x101, new byte[] { 0x11 }),
+                CanFrame.Fd(0x102, Enumerable.Range(1, 12).Select(n => (byte)n).ToArray(), BRS: true),
+                CanFrame.Classic(0x103, isRemoteFrame: true)
+            }));
+
+            var frames = rx.Receive(3, 2000).ToArray();
+            Assert.Equal(3, frames.Length);
+            Assert.Equal(new[] { 0x101, 0x102, 0x103 }, frames.Select(f => f.CanFrame.ID));
+            Assert.Equal(new byte[] { 0x11 }, frames[0].CanFrame.Data.ToArray());
+            Assert.Equal(Enumerable.Range(1, 12).Select(n => (byte)n), frames[1].CanFrame.Data.ToArray());
+            Assert.True(frames[1].CanFrame.BitRateSwitch);
+            Assert.True(frames[2].CanFrame.IsRemoteFrame);
+            Assert.Equal(0, frames[2].CanFrame.Data.Length);
+            Assert.Equal(4, allocator.RentCount);
+
+            foreach (var received in frames) received.CanFrame.Dispose();
+        }
+
+        Assert.Equal(allocator.RentCount, allocator.DisposeCount);
+    }
+
+    private sealed class CountingBufferAllocator : IBufferAllocator
+    {
+        private int _rentCount;
+        private int _disposeCount;
+
+        public int RentCount => Volatile.Read(ref _rentCount);
+        public int DisposeCount => Volatile.Read(ref _disposeCount);
+        public bool FrameNeedDispose => true;
+
+        public IMemoryOwner<byte> Rent(int length, bool zeroFill = false)
+        {
+            Interlocked.Increment(ref _rentCount);
+            return new TrackedOwner(length, this);
+        }
+
+        private sealed class TrackedOwner(int length, CountingBufferAllocator allocator) : IMemoryOwner<byte>
+        {
+            private byte[]? _buffer = new byte[length];
+
+            public Memory<byte> Memory => _buffer ?? throw new ObjectDisposedException(nameof(TrackedOwner));
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _buffer, null) != null)
+                    Interlocked.Increment(ref allocator._disposeCount);
+            }
+        }
     }
 }
 #endif
