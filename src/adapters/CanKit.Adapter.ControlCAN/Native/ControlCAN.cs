@@ -222,6 +222,7 @@ internal static class ControlCAN
         public bool RangeFilterEnabled;
         public int InitCount;
         public int ResetCount;
+        public int StartCount;
         public int ReceiveCount;
         public bool ClearRangesOnReset;
         public Action? BeforeTransmit;
@@ -488,6 +489,7 @@ internal static class ControlCAN
     {
         var dev = GetOrCreateDevice(DevType, DevIndex);
         var ch = GetOrCreateChannel(dev, CANIndex);
+        ch.StartCount++;
         ch.Started = true;
         return 1;
     }
@@ -569,6 +571,9 @@ internal static class ControlCAN
 
     internal static int ResetCount(uint devType, uint devIndex, uint canIndex)
         => GetOrCreateChannel(GetOrCreateDevice(devType, devIndex), canIndex).ResetCount;
+
+    internal static int StartCount(uint devType, uint devIndex, uint canIndex)
+        => GetOrCreateChannel(GetOrCreateDevice(devType, devIndex), canIndex).StartCount;
 
     internal static void ClearRangesOnReset(uint devType, uint devIndex, uint canIndex, bool clear)
         => GetOrCreateChannel(GetOrCreateDevice(devType, devIndex), canIndex).ClearRangesOnReset = clear;
